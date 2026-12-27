@@ -1,0 +1,132 @@
+"""최근 성적으로 우리 팀의 약점을 찾고 보강 후보를 고른다. 게임과 화면을 모르는 순수 함수만 둔다."""
+from dataclasses import dataclass
+
+from .config import Rules
+from .models import BattingLine, Line, PitchingLine, Player, Snapshot
+from .recommend import better, enough, min_gap, rate, role, role_of, sample_size, score, season_line
+from .store import LeagueRecent
+
+ROLES = ("SP", "RP", "C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "DH")
+REAL, SEASON, SLUMP = "진짜 약점", "시즌 약점", "일시 부진"
+MIN_CLUBS = 6  # 10개 구단 중 5개 이상의 기록이 부족하면 순위를 매기지 않는다
+
+
+@dataclass(frozen=True)
+class Standing:
+    line: Line
+    rank: int
+    clubs: int  # 순위를 매긴 구단 수
+
+
+@dataclass(frozen=True)
+class Target:
+    player: Player
+    gap: float  # 우리 주전보다 보정 성적이 좋은 정도
+    peers: int  # 그 구단 1군에서 기준을 넘는 같은 역할의 선수 수
+    blocked: bool  # 2군 선수인데 그 구단 1군에 더 나은 선수가 있다
+
+
+@dataclass(frozen=True)
+class Weakness:
+    role: str
+    kind: str
+    recent: Standing | None
+    season: Standing | None
+    own_farm: tuple[Target, ...]
+    rival_first: tuple[Target, ...]
+    rival_farm: tuple[Target, ...]
+
+
+@dataclass(frozen=True)
+class Strength:
+    role: str
+    recent: Standing
+    season: Standing | None
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    weaknesses: tuple[Weakness, ...] = ()
+    strengths: tuple[Strength, ...] = ()
+    days: int = 0  # 최근 기록의 실제 기간. 0이면 아직 수집 중
+
+
+def kind(now: int | None, season: int | None, now_clubs: int, season_clubs: int, rules: Rules) -> str | None:
+    """최근 순위와 시즌 순위로 약점의 종류를 정한다. 약점이 아니면 None."""
+    weak_season = season is not None and season > season_clubs - rules.weak_clubs
+    if now is None:
+        return SEASON if weak_season else None
+    if now <= now_clubs - rules.weak_clubs:
+        return None
+    return REAL if weak_season else SLUMP
+
+
+def _standings(snap: Snapshot, lines: dict[int, Line], rules: Rules) -> dict[str, Standing]:
+    """역할별 우리 팀의 리그 순위. 주 포지션이 같은 선수들의 KBO 기록을 구단별로 합친다."""
+    totals: dict[str, dict[int, Line]] = {}
+    for p in snap.players + snap.rivals:
+        if line := lines.get(p.id):
+            clubs = totals.setdefault(role_of(p.position, p.first), {})
+            empty = PitchingLine() if isinstance(line, PitchingLine) else BattingLine()
+            clubs[p.club_id] = clubs.get(p.club_id, empty) + line
+    out = {}
+    for name, clubs in totals.items():
+        rated = {club: line for club, line in clubs.items()
+                 if enough(line, rules.min_pa, rules.min_ip) and rate(line) is not None}
+        mine = rated.get(snap.team_id)
+        if mine and len(rated) >= MIN_CLUBS:
+            ahead = sum(better(mine, rate(line), rate(mine)) > 0 for line in rated.values())
+            out[name] = Standing(mine, ahead + 1, len(rated))
+    return out
+
+
+def _targets(snap: Snapshot, name: str, scores: dict[int, float], rules: Rules) -> tuple[tuple[Target, ...], ...]:
+    """(우리 2군, 상대 1군, 상대 2군) 보강 후보."""
+    same = [p for p in snap.players + snap.rivals if p.id in scores and role(p) == name]
+    regulars = [p for p in same if p.on_first_team and p.club_id == snap.team_id]
+    if not regulars:
+        return (), (), ()
+    regular = max(regulars, key=lambda p: (sample_size(p.first), -p.id))
+
+    def gap(p: Player) -> float:
+        return better(regular.first, scores[p.id], scores[regular.id])
+
+    good = [p for p in same if not p.injured and enough(season_line(p), rules.min_pa, rules.min_ip)
+            and gap(p) >= min_gap(p, rules)]
+
+    def target(p: Player) -> Target:
+        first_team = [q for q in same if q.on_first_team and q.club_id == p.club_id]
+        blocked = not p.on_first_team and any(better(q.first, scores[q.id], scores[p.id]) > 0 for q in first_team)
+        return Target(p, gap(p), sum(q in good for q in first_team), blocked)
+
+    def pick(own: bool, on_first: bool) -> tuple[Target, ...]:
+        found = [target(p) for p in good if (p.club_id == snap.team_id) == own and p.on_first_team == on_first]
+        if not own:  # 내줄 여유가 있어 보이는 구단의 선수를 먼저 본다
+            found.sort(key=lambda t: (not (t.peers >= 2 if on_first else t.blocked), -t.gap, t.player.id))
+        else:
+            found.sort(key=lambda t: (-t.gap, t.player.id))
+        return tuple(found[:rules.max_targets])
+
+    return pick(True, False), pick(False, True), pick(False, False)
+
+
+def diagnose(snap: Snapshot, recent: LeagueRecent | None, rules: Rules) -> Diagnosis:
+    everyone = snap.players + snap.rivals
+    season = _standings(snap, {p.id: p.first for p in everyone if p.first}, rules)
+    now = _standings(snap, recent.lines, rules) if recent else {}
+    scores = {p.id: s for p in everyone if (s := score(p, snap, rules)) is not None}
+    weaknesses, strengths = [], []
+    for name in ROLES:
+        r, s = now.get(name), season.get(name)
+        found = kind(r and r.rank, s and s.rank, r.clubs if r else 0, s.clubs if s else 0, rules)
+        if found:
+            own_farm, rival_first, rival_farm = _targets(snap, name, scores, rules)
+            if found == SLUMP:  # 트레이드까지 서두를 근거가 약하다
+                rival_first = rival_farm = ()
+            weaknesses.append(Weakness(name, found, r, s, own_farm, rival_first, rival_farm))
+        elif r and r.rank <= rules.strong_clubs:
+            strengths.append(Strength(name, r, s))
+    order = (REAL, SEASON, SLUMP)
+    weaknesses.sort(key=lambda w: (order.index(w.kind), -(w.recent or w.season).rank))
+    strengths.sort(key=lambda s: s.recent.rank)
+    return Diagnosis(tuple(weaknesses), tuple(strengths), recent.days if recent else 0)
