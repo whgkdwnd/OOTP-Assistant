@@ -1,0 +1,24 @@
+[project]
+name = "ootp-assistant"
+version = "0.1.0"
+description = "OOTP27 KBO 엔트리 점검 오버레이"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = ["PySide6"]
+
+[project.scripts]
+ootp-assistant = "ootp_assistant.app:main"
+
+[dependency-groups]
+dev = ["pytest", "pyinstaller"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ootp_assistant"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
