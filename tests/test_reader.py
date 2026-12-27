@@ -115,3 +115,30 @@ def test_save_scan_rejects_strings_that_are_not_save_paths(game, text):
     game.save_path = ""
     game.stray_strings = [text]
     assert read_snapshot(*game.build()).save_key == "unknown"
+
+
+def add_doosan(game, **values):
+    game.add_team(3, "두산", 221)
+    game.add_team(4, "이천", 222, parent=3)
+    game.add_player(50, 3, 4, "김", "두산", active=1, stats=[bat(2026, 3, 221, **(dict(pa=40, ab=38, h=12) | values))])
+    game.add_player(51, 4, 4, "이", "이천", stats=[bat(2026, 4, 222, pa=30, ab=28, h=9)])
+
+
+def test_reads_rival_first_and_farm_players(game):
+    add_doosan(game)
+    game.add_team(9, "상무", 222)  # 모구단이 없는 2군 팀
+    game.add_player(90, 9, 4, "박", "상무")
+    s = read_snapshot(*game.build())
+    assert {(p.id, p.club_id, p.on_first_team) for p in s.rivals} == {(50, 3, True), (51, 3, False)}
+    assert dict(s.clubs) == {1: "KIA", 3: "두산"}
+    assert not {50, 51, 90} & {p.id for p in s.players}
+    assert all(p.club_id == 1 for p in s.players)
+    farm = next(p for p in s.rivals if p.id == 51)
+    assert (farm.name, farm.first, farm.farm.pa) == ("이이천", None, 30)
+
+
+def test_broken_rival_record_is_refused(game):
+    add_doosan(game, h=39)
+    with pytest.raises(GameError) as e:
+        read_snapshot(*game.build())
+    assert e.value.kind == "layout"

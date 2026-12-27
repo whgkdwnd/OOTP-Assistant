@@ -157,11 +157,10 @@ def _possible(line: Line | None) -> bool:
     return line is None or line.gs <= line.g
 
 
-def _check(players: list[Player]) -> None:
+def _check(players: list[Player], rivals: list[Player]) -> None:
     active = sum(p.on_first_team and p.active for p in players)
-    unnamed = sum(not p.name for p in players)
-    if (unnamed > MAX_UNNAMED * len(players)
-            or not all(_possible(p.first) and _possible(p.farm) for p in players)):
+    unnamed = any(sum(not p.name for p in group) > MAX_UNNAMED * len(group) for group in (players, rivals))
+    if unnamed or not all(_possible(p.first) and _possible(p.farm) for p in players + rivals):
         raise GameError("layout", LAYOUT_MESSAGE)
     if active not in ACTIVE_RANGE:
         raise GameError("roster", f"1군 활성 인원이 {active}명으로 읽혀 추천하지 않습니다. "
@@ -191,10 +190,14 @@ def read_snapshot(mem: Memory, base: int) -> Snapshot:
     if mine is None:
         raise GameError("not_kbo", "KBO 세이브만 지원합니다. KBO 구단을 맡은 세이브를 열어주세요.")
     first_league = mem.number(teams[mine] + L.TEAM_LEAGUE, "I")
-    farms = {t for t, p in teams.items() if t != mine and mem.number(p + L.TEAM_PARENT, "I") == mine}
-    farm_leagues = {mem.number(teams[t] + L.TEAM_LEAGUE, "I") for t in farms} - {first_league}
+    parents = {t: mem.number(p + L.TEAM_PARENT, "I") for t, p in teams.items()}
+    in_league = {t: mem.number(p + L.TEAM_LEAGUE, "I") for t, p in teams.items()}
+    clubs = {t for t in teams if in_league[t] == first_league and not parents[t]} | {mine}
+    club_of = {t: t if t in clubs else parents[t] for t in teams if t in clubs or parents[t] in clubs}
+    farm_leagues = {c: {in_league[t] for t, club in club_of.items() if club == c} - {first_league} for c in clubs}
 
     players: list[Player] = []
+    rivals: list[Player] = []
     first_lines: list[Line] = []
     farm_lines: list[Line] = []
     for ptr in mem.vector(db + L.DB_PLAYERS, MAX_PLAYERS):
@@ -203,23 +206,29 @@ def read_snapshot(mem: Memory, base: int) -> Snapshot:
             continue
         lines = _lines(mem, raw, date.year)
         first = lines.get(first_league)
-        farm = next((lines[lg] for lg in farm_leagues if lg in lines), None)
+        farm = next((lines[lg] for lg in farm_leagues[mine] if lg in lines), None)
         first_lines += [first] if first else []
         farm_lines += [farm] if farm else []
         team = struct.unpack_from("<I", raw, L.PLAYER_TEAM)[0]
-        if team == mine or team in farms:
-            players.append(Player(
+        club = club_of.get(team)
+        if club:
+            if club != mine:
+                farm = next((lines[lg] for lg in farm_leagues[club] if lg in lines), None)
+            (players if club == mine else rivals).append(Player(
                 id=struct.unpack_from("<I", raw, L.PLAYER_ID)[0], name=_name(mem, raw),
                 age=struct.unpack_from("<H", raw, L.PLAYER_AGE)[0], position=raw[L.PLAYER_POSITION],
-                on_first_team=team == mine, active=bool(raw[L.PLAYER_ACTIVE]),
-                injured=bool(raw[L.PLAYER_INJURED_LIST]), first=first, farm=farm))
+                on_first_team=team == club, active=bool(raw[L.PLAYER_ACTIVE]),
+                injured=bool(raw[L.PLAYER_INJURED_LIST]), first=first, farm=farm,
+                club_id=club))
 
     if read_date(mem, base) != date:
         raise GameError("busy", "게임이 날짜를 진행하는 중입니다.")
-    _check(players)
+    _check(players, rivals)
+    staffed = {p.club_id for p in players + rivals}  # 선수가 없는 올스타팀 등은 뺀다
     name = f"{mem.string(teams[mine] + L.TEAM_CITY)} {mem.string(teams[mine] + L.TEAM_NICKNAME)}".strip()
     return Snapshot(
         save_key=_save_key(mem, db, leagues[first_league]), date=date, team_id=mine, team_name=name,
         players=tuple(players),
         first_league=LeagueTotals(_total(BattingLine, first_lines), _total(PitchingLine, first_lines)),
-        farm_league=LeagueTotals(_total(BattingLine, farm_lines), _total(PitchingLine, farm_lines)))
+        farm_league=LeagueTotals(_total(BattingLine, farm_lines), _total(PitchingLine, farm_lines)),
+        rivals=tuple(rivals), clubs=tuple((t, mem.string(teams[t] + L.TEAM_CITY)) for t in sorted(staffed)))

@@ -8,11 +8,11 @@ from ootp_assistant.store import Store
 NONE = LeagueTotals(BattingLine(), PitchingLine())
 
 
-def snap(day, pa=0, *, farm=None, on_first=True, save="A.lg", year=2026, id=1):
+def snap(day, pa=0, *, farm=None, on_first=True, save="A.lg", year=2026, id=1, month=6, rivals=()):
     p = Player(id, "김하나", 25, 6, on_first, on_first, False,
                BattingLine(pa=pa, ab=pa) if pa else None,
                BattingLine(pa=farm, ab=farm) if farm else None)
-    return Snapshot(save, date(year, 6, day), 1, "KIA", (p,), NONE, NONE)
+    return Snapshot(save, date(year, month, day), 1, "KIA", (p,), NONE, NONE, rivals)
 
 
 @pytest.fixture
@@ -94,3 +94,58 @@ def test_not_demoted_when_never_on_first_team_or_back_up(store):
     store.record(snap(12, 5))
     store.record(snap(14, 5, on_first=False))
     assert store.demoted_days(snap(17, 5)) == {}
+
+
+def rival(pa, id=50, on_first=True):
+    return Player(id, "상대", 25, 6, on_first, on_first, False, BattingLine(pa=pa, ab=pa), None, 3)
+
+
+def test_old_history_file_is_upgraded(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE history (save_key TEXT, game_date TEXT, player_id INTEGER, on_first INTEGER,"
+               " first TEXT, farm TEXT, PRIMARY KEY (save_key, game_date, player_id))")
+    db.execute("INSERT INTO history VALUES ('A.lg', '2026-06-03', 1, 1, '{\"pa\": 18, \"ab\": 18}', NULL)")
+    db.commit(); db.close()
+    for _ in range(2):  # 두 번 열어도 문제없다
+        store = Store(tmp_path / "old.db")
+    assert store.recent(snap(17, 60))[1].line.pa == 42
+    store.record(snap(17, 60, rivals=(rival(5),)))
+    assert store.league_recent(snap(17, 60, rivals=(rival(5),))) is None
+
+
+def test_league_recent_ignores_days_without_rivals(store):
+    store.record(snap(1, 10))
+    store.record(snap(10, 30, rivals=(rival(40),)))
+    r = store.league_recent(snap(17, 60, rivals=(rival(65),)))
+    assert r.days == 7
+    assert {id: line.pa for id, line in r.lines.items()} == {1: 30, 50: 25}
+
+
+def test_league_recent_is_none_until_second_day(store):
+    now = snap(17, 60, rivals=(rival(65),))
+    store.record(now)
+    assert store.league_recent(now) is None
+
+
+def test_league_recent_uses_first_league_even_for_demoted(store):
+    store.record(snap(3, 18, farm=50, rivals=(rival(10),)))
+    now = snap(17, 25, farm=80, on_first=False, rivals=(rival(12, on_first=False),))
+    assert {id: line.pa for id, line in store.league_recent(now).lines.items()} == {1: 7, 50: 2}
+
+
+def test_history_older_than_60_days_is_removed(store):
+    store.record(snap(1, 5, save="B.lg", month=5))
+    store.record(snap(1, 5, month=5))
+    store.record(snap(2, 6, month=5))
+    store.record(snap(1, 60, month=7))  # 5월 2일은 60일 전, 5월 1일은 61일 전
+    days = list(store._db.execute("SELECT save_key, game_date FROM history ORDER BY 1, 2"))
+    assert days == [("A.lg", "2026-05-02"), ("A.lg", "2026-07-01"), ("B.lg", "2026-05-01")]
+
+
+def test_rivals_do_not_change_recent_or_demoted_days(store):
+    store.record(snap(3, 18, rivals=(rival(10),)))
+    store.record(snap(5, 18, on_first=False, rivals=(rival(12, on_first=False),)))
+    now = snap(17, 18, on_first=False, rivals=(rival(12, on_first=False),))
+    assert store.demoted_days(now) == {1: 12}
+    assert 50 not in store.recent(now)

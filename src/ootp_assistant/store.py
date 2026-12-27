@@ -5,12 +5,18 @@ import sqlite3
 from dataclasses import asdict, astuple, dataclass
 from pathlib import Path
 
-from .models import BattingLine, Line, PitchingLine, Player, Snapshot
+from .models import BattingLine, Line, PitchingLine, Snapshot
 
 
 @dataclass(frozen=True)
 class Recent:
     line: Line
+    days: int
+
+
+@dataclass(frozen=True)
+class LeagueRecent:
+    lines: dict[int, Line]  # KBO 전 구단 선수의 KBO 기록 변화
     days: int
 
 
@@ -26,24 +32,33 @@ class Store:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS history (save_key TEXT, game_date TEXT, player_id INTEGER,"
                 " on_first INTEGER, first TEXT, farm TEXT, PRIMARY KEY (save_key, game_date, player_id))")
+            if "rival" not in {row[1] for row in self._db.execute("PRAGMA table_info(history)")}:
+                self._db.execute("ALTER TABLE history ADD COLUMN rival INTEGER")  # 이전 버전의 기록은 NULL
 
-    def record(self, snap: Snapshot) -> None:
-        """오늘 상태를 저장한다. 이전 세이브를 불러온 경우 그 뒤의 기록은 버린다."""
+    def record(self, snap: Snapshot, keep_days: int = 60) -> None:
+        """오늘 상태를 저장한다. 이전 세이브를 불러온 경우 그 뒤의 기록과, 보관 기간이 지난 기록은 버린다."""
         day = snap.date.isoformat()
+        oldest = (snap.date - datetime.timedelta(days=keep_days)).isoformat()
         with self._db:
-            self._db.execute("DELETE FROM history WHERE save_key = ? AND game_date >= ?", (snap.save_key, day))
-            self._db.executemany("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?)", [
-                (snap.save_key, day, p.id, p.on_first_team, _dump(p.first), _dump(p.farm)) for p in snap.players])
+            self._db.execute("DELETE FROM history WHERE save_key = ? AND (game_date >= ? OR game_date < ?)",
+                             (snap.save_key, day, oldest))
+            self._db.executemany(
+                "INSERT INTO history (save_key, game_date, player_id, on_first, first, farm, rival)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(snap.save_key, day, p.id, p.on_first_team, _dump(p.first), _dump(p.farm), rival)
+                 for rival, group in ((0, snap.players), (1, snap.rivals)) for p in group])
 
     def last_date(self, save_key: str) -> datetime.date | None:
         day = self._db.execute("SELECT MAX(game_date) FROM history WHERE save_key = ?", (save_key,)).fetchone()[0]
         return datetime.date.fromisoformat(day) if day else None
 
-    def _baseline(self, snap: Snapshot, days: int) -> str | None:
+    def _baseline(self, snap: Snapshot, days: int, with_rivals: bool = False) -> str | None:
         """days일 전 이전의 가장 늦은 날짜. 없으면 올해 가장 오래된 날짜."""
         cutoff = (snap.date - datetime.timedelta(days=days)).isoformat()
         scope = (snap.save_key, f"{snap.date.year}-01-01")
         query = "SELECT {} FROM history WHERE save_key = ? AND game_date >= ? AND game_date {} ?"
+        if with_rivals:
+            query += " AND rival = 1"
         latest = self._db.execute(query.format("MAX(game_date)", "<="), (*scope, cutoff)).fetchone()[0]
         return latest or self._db.execute(
             query.format("MIN(game_date)", "<"), (*scope, snap.date.isoformat())).fetchone()[0]
@@ -52,19 +67,35 @@ class Store:
         day = self._baseline(snap, days)
         if not day:
             return {}
-        old = {id: (first, farm) for id, first, farm in self._db.execute(
-            "SELECT player_id, first, farm FROM history WHERE save_key = ? AND game_date = ?", (snap.save_key, day))}
-        span = (snap.date - datetime.date.fromisoformat(day)).days
+        old, span = self._saved(snap, day)
         out = {}
         for p in snap.players:
-            line = self._change(p, old[p.id]) if p.id in old else None
-            if line:
-                out[p.id] = Recent(line, span)
+            if p.id in old:
+                first, farm = old[p.id]
+                line = self._change(p.first, first) if p.on_first_team else self._change(p.farm, farm)
+                if line:
+                    out[p.id] = Recent(line, span)
         return out
 
+    def league_recent(self, snap: Snapshot, days: int = 14) -> LeagueRecent | None:
+        """KBO 전 구단의 최근 KBO 기록. 비교할 날의 상대 구단 기록이 없으면 None."""
+        day = self._baseline(snap, days, with_rivals=True)
+        if not day:
+            return None
+        old, span = self._saved(snap, day)
+        lines = {p.id: line for p in snap.players + snap.rivals
+                 if p.id in old and (line := self._change(p.first, old[p.id][0]))}
+        return LeagueRecent(lines, span)
+
+    def _saved(self, snap: Snapshot, day: str) -> tuple[dict[int, tuple[str | None, str | None]], int]:
+        """그날 저장한 {선수 ID: (1군 기록, 2군 기록)}과 지난 날수."""
+        rows = self._db.execute(
+            "SELECT player_id, first, farm FROM history WHERE save_key = ? AND game_date = ?", (snap.save_key, day))
+        return ({id: (first, farm) for id, first, farm in rows},
+                (snap.date - datetime.date.fromisoformat(day)).days)
+
     @staticmethod
-    def _change(p: Player, old: tuple[str | None, str | None]) -> Line | None:
-        now, before = (p.first, old[0]) if p.on_first_team else (p.farm, old[1])
+    def _change(now: Line | None, before: str | None) -> Line | None:
         if not now:
             return None
         cls = PitchingLine if isinstance(now, PitchingLine) else BattingLine
@@ -79,7 +110,7 @@ class Store:
         rows = self._db.execute(
             "SELECT player_id, MIN(game_date) FROM history h WHERE save_key = :save AND game_date <= :day"
             " AND game_date > (SELECT MAX(game_date) FROM history WHERE save_key = :save AND game_date <= :day"
-            " AND player_id = h.player_id AND on_first = 1) GROUP BY player_id",
+            " AND player_id = h.player_id AND on_first = 1 AND rival IS NOT 1) GROUP BY player_id",
             {"save": snap.save_key, "day": snap.date.isoformat()})
         farm = {p.id for p in snap.players if not p.on_first_team}
         return {id: (snap.date - datetime.date.fromisoformat(day)).days for id, day in rows if id in farm}

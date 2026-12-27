@@ -64,6 +64,7 @@ class Player:
     injured: bool
     first: Line | None  # 올해 KBO 정규시즌
     farm: Line | None  # 올해 산하 리그 정규시즌
+    club_id: int = 0  # 소속 1군 구단. 2군 선수도 모구단 ID
 
 
 @dataclass(frozen=True)
@@ -81,3 +82,5 @@ class Snapshot:
     players: tuple[Player, ...]
     first_league: LeagueTotals
     farm_league: LeagueTotals
+    rivals: tuple[Player, ...] = ()  # 다른 KBO 구단의 1군과 2군 선수
+    clubs: tuple[tuple[int, str], ...] = ()  # 선수가 있는 KBO 구단의 (ID, 이름)

@@ -19,6 +19,10 @@ class Rules:
     max_swaps: int = 5
     trend_ops: float = 0.100
     trend_era: float = 1.50
+    weak_clubs: int = 3
+    strong_clubs: int = 3
+    max_targets: int = 3
+    keep_days: int = 60
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,10 @@ recent_days = 14       # 최근 성적 기간
 max_swaps = 5          # 추천 개수
 trend_ops = 0.100      # 최근 OPS가 시즌과 이만큼 다르면 화살표 표시
 trend_era = 1.50       # 최근 ERA가 시즌과 이만큼 다르면 화살표 표시
+weak_clubs = 3         # 리그 하위 몇 팀까지 약점으로 볼지
+strong_clubs = 3       # 리그 상위 몇 팀까지 강점으로 볼지
+max_targets = 3        # 보강 후보를 묶음마다 몇 명까지 보여줄지
+keep_days = 60         # 날짜별 기록을 보관하는 기간
 """
 
 
