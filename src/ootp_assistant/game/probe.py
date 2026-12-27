@@ -1,6 +1,7 @@
 """새로 읽을 값의 위치가 맞는지 사람이 게임 화면과 비교할 수 있게 글로 적는다. 앱의 계산에는 쓰지 않는다."""
 import struct
 
+from ..models import Player
 from . import layout as L
 from .memory import Memory
 from .reader import MAX_PLAYERS, MAX_STATS, MAX_TEAMS, database, read_snapshot
@@ -59,31 +60,43 @@ def _fielding(mem: Memory, player: bytes, year: int) -> str:
     return " ".join(rows) or NONE
 
 
+def _describe(mem: Memory, raw: bytes, name: str, report: bytes | None, year: int) -> str:
+    position = raw[L.PLAYER_POSITION]
+    hands = f"{name} | 포지션 {position} | 타석 {_hand(raw[L.PLAYER_BATS])} | 던지는 손 {_hand(raw[L.PLAYER_BATS + 1])}"
+    if position == 1:
+        return hands
+
+    def values(at: int, count: int, fmt: str = "B") -> str:
+        return "/".join(map(str, struct.unpack_from(f"<{count}{fmt}", report, at))) if report else NONE
+
+    return (f"{hands} | 타격 {values(L.REPORT_BATTING, 6, 'H')} | 주루 {values(L.REPORT_RUNNING, 4)}"
+            f" | 수비 {values(L.REPORT_FIELDING, 10)} | 포지션별 {values(L.REPORT_BY_POSITION + 2, 9)}"
+            f" | {_batting(mem, raw, year)} | 수비 출장(경기/선발) {_fielding(mem, raw, year)}")
+
+
 def probe_text(mem: Memory, base: int) -> str:
     snap = read_snapshot(mem, base)
-    db = database(mem, base)
-    wanted = {p.id: p for p in snap.players if p.on_first_team and p.active}
+    db, year = database(mem, base), snap.date.year
     team = next(t for t in mem.vector(db + L.DB_TEAMS, MAX_TEAMS) if mem.number(t + L.TEAM_ID, "I") == snap.team_id)
     head = mem.number(team + L.TEAM_SCOUT_REPORTS, "Q")
-    batters, pitchers = [], []
-    for ptr in mem.vector(db + L.DB_PLAYERS, MAX_PLAYERS):
-        p = wanted.get(mem.number(ptr + L.PLAYER_ID, "I"))
-        raw = mem.read(ptr, L.PLAYER_FIELDING + 16) if p else None
-        if not raw:
-            continue
-        hands = f"{p.name} | 포지션 {p.position} | 타석 {_hand(raw[L.PLAYER_BATS])} | 던지는 손 {_hand(raw[L.PLAYER_BATS + 1])}"
-        if p.position == 1:
-            pitchers.append(hands)
-            continue
-        report = _report(mem, head, p.id)
+    ours = [p for p in snap.players if p.on_first_team and p.active]
+    rivals = sorted((p for p in snap.rivals if p.on_first_team and p.position != 1),
+                    key=lambda p: -(p.first.pa if p.first else 0))
+    where = {mem.number(ptr + L.PLAYER_ID, "I"): ptr for ptr in mem.vector(db + L.DB_PLAYERS, MAX_PLAYERS)}
 
-        def values(at: int, count: int) -> str:
-            return "/".join(map(str, report[at:at + count])) if report else NONE
+    def describe(players: list[Player]) -> list[str]:
+        out = []
+        for p in players:
+            raw = mem.read(where.get(p.id, 0), L.PLAYER_FIELDING + 16)
+            if raw:
+                out.append(_describe(mem, raw, p.name, _report(mem, head, p.id), year))
+        return out
 
-        batters.append(f"{hands} | 주루 {values(L.REPORT_RUNNING, 4)} | 수비 {values(L.REPORT_FIELDING, 10)}"
-                       f" | 포지션별 {values(L.REPORT_BY_POSITION + 2, 9)} | {_batting(mem, raw, snap.date.year)}"
-                       f" | 수비 출장(경기/선발) {_fielding(mem, raw, snap.date.year)}")
+    scouted = sum(_report(mem, head, p.id) is not None for p in rivals)
     return "\n".join([
         f"OOTP Assistant 읽기 확인 · {snap.team_name} · {snap.date}",
-        "주루: 스피드/도루 능력/도루 시도/주루, 수비: 내야 범위·실책·어깨·병살, 외야 범위·실책·어깨, 포수 어깨·블로킹·프레이밍",
-        "", "[타자]", *batters, "", "[투수]", *pitchers, ""])
+        "타격: 컨택/파워/갭/선구안/삼진 회피/BABIP, 주루: 스피드/도루 능력/도루 시도/주루",
+        "수비: 내야 범위·실책·어깨·병살, 외야 범위·실책·어깨, 포수 어깨·블로킹·프레이밍",
+        "", "[타자]", *describe([p for p in ours if p.position != 1]),
+        "", "[투수]", *describe([p for p in ours if p.position == 1]),
+        "", "[상대 타자]", f"상대 구단 타자 {len(rivals)}명 중 보고서 {scouted}명", *describe(rivals[:3]), ""])

@@ -58,11 +58,12 @@ def test_reads_scout_report_from_tree(built):
         game._put(node, "QQQBBxxxxxxIxxxxQ", l, root if node == head else head, r, 1, nil, key, value)
     game._put(team + L.TEAM_SCOUT_REPORTS, "Q", head)
     game._put(report + L.REPORT_PLAYER, "I", 5)
+    game._put(report + L.REPORT_BATTING, "6H", 410, 520, 300, 350, 330, 390)
     game._put(report + L.REPORT_RUNNING, "4B", 140, 120, 90, 110)
     game._put(report + L.REPORT_FIELDING, "10B", *range(50, 60))
     text = probe_text(mem, base)
     line = next(x for x in text.splitlines() if x.startswith("김도영"))
-    assert "주루 140/120/90/110" in line and "수비 50/51/52/53/54/55/56/57/58/59" in line
+    assert "타격 410/520/300/350/330/390" in line and "주루 140/120/90/110" in line and "수비 50/51/52/53/54/55/56/57/58/59" in line
     other = next(x for x in text.splitlines() if x.startswith("양현종") or x.startswith("선수"))
     assert "주루 140" not in other
 
@@ -82,3 +83,14 @@ def test_error_is_passed_on(built):
     game.running = False
     with pytest.raises(GameError):
         probe_text(mem, base)
+
+
+def test_includes_rival_players_to_see_whether_reports_exist():
+    game = FakeGame()
+    game.add_team(3, "두산", 221)
+    for i in range(8):
+        game.add_player(50 + i, 3, 6, "김", "상대%d" % i, active=1, stats=[bat(2026, 3, 221, pa=10 * i, ab=10 * i, h=i)])
+    text = probe_text(*game.build())
+    rivals = text.split("[상대 타자]")[1].splitlines()
+    assert "상대 구단 타자 8명 중 보고서 0명" in rivals[1]
+    assert [x.split(" | ")[0] for x in rivals[2:5]] == ["김상대7", "김상대6", "김상대5"]

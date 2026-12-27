@@ -73,6 +73,7 @@ FIELD_GAMES, FIELD_STARTS, FIELD_BYTES = 0x3A, 0x3C, 0x4C
 
 TEAM_SCOUT_REPORTS = 0x3C08  # 선수 ID → 우리 스카우트 보고서 (std::map)
 REPORT_PLAYER = 0x08
+REPORT_BATTING = 0x14  # 컨택, 파워, 갭, 선구안, 삼진 회피, BABIP (각 uint16)
 REPORT_FIELDING = 0x48  # 내야 범위·실책·어깨·병살, 외야 범위·실책·어깨, 포수 어깨·블로킹·프레이밍
 REPORT_RUNNING = 0x52  # 스피드, 도루 능력, 도루 시도, 주루
 REPORT_BY_POSITION = 0xA5  # + 포지션 번호
