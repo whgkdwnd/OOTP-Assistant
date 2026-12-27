@@ -5,8 +5,10 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
 
 from ..config import Rules
 from ..game.reader import GameError
+from ..worker import NAMED, Result
 from .view import GROUPS, SwapCard, build_view
 
+ASK_NAME = "최근 성적을 쌓으려면 이 세이브의 이름을 정해주세요. 같은 세이브에는 항상 같은 이름을 쓰세요."
 STYLE = """
 OverlayWindow { background: #14181f; border: 1px solid #3a4454; }
 QWidget { color: #e8ecf2; font-family: "Malgun Gothic", "Apple SD Gothic Neo"; font-size: 14px; }
@@ -75,7 +77,8 @@ class OverlayWindow(QWidget):
 
         self.name_bar = QFrame(objectName="card")
         bar = QVBoxLayout(self.name_bar)
-        bar.addWidget(_label("최근 성적을 쌓으려면 이 세이브의 이름을 정해주세요. 같은 세이브에는 항상 같은 이름을 쓰세요.", "small"))
+        self.name_label = _label(ASK_NAME, "small")
+        bar.addWidget(self.name_label)
         row = QHBoxLayout()
         self.name_edit = QLineEdit(placeholderText="예: 내 KIA", maxLength=60)
         self.name_button = QPushButton("확인")
@@ -98,6 +101,11 @@ class OverlayWindow(QWidget):
         self.status = _label("연결 안 됨", "small")
         self.status.setAlignment(Qt.AlignmentFlag.AlignRight)
         footer.addWidget(self.status, 1)
+        self.change_button = QPushButton("세이브 변경")
+        self.change_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.change_button.clicked.connect(lambda: self.name_given.emit(""))
+        self.change_button.hide()
+        footer.addWidget(self.change_button)
         layout.addLayout(footer)
         self._render()
 
@@ -114,9 +122,12 @@ class OverlayWindow(QWidget):
     def show_message(self, text: str) -> None:
         self.message.setText(text)
 
-    def show_result(self, result) -> None:
+    def show_result(self, result: Result) -> None:
         self._result = result
-        self.status.setText("연결됨")
+        named = result.snap.save_key.startswith(NAMED)
+        self.status.setText("연결됨" + (f" · 세이브: {result.snap.save_key.removeprefix(NAMED)}" if named else ""))
+        self.change_button.setVisible(named)
+        self.name_label.setText(result.name_note or ASK_NAME)
         self.name_bar.setVisible(result.needs_name)
         self._render()
 
@@ -125,6 +136,7 @@ class OverlayWindow(QWidget):
         self.title.setText("엔트리 점검")
         self.status.setText("연결 안 됨" if error.kind in ("not_running", "no_access") else "읽지 못함")
         self.name_bar.hide()
+        self.change_button.hide()
         self.show_message(error.message)
         self._render()
 

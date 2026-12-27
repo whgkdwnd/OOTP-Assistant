@@ -91,3 +91,75 @@ def test_history_failure_does_not_hide_recommendations(poller, monkeypatch):
     monkeypatch.setattr(poller._store, "record", broken)
     result = poller.poll()
     assert isinstance(result, Result) and result.recents == {}
+
+
+def later_history(poller, game):
+    """이름 'A'로 4월 20일까지 기록한 뒤 게임을 다시 켜고 4월 10일 세이브를 연다."""
+    game.save_path = ""
+    poller.poll()
+    poller.name_save("A")
+    game.date = (2026, 4, 20)
+    poller._link = (*game.build(), 77)
+    poller.poll(force=True)
+    game.running = False; poller.poll(); game.running = True
+    game.date = (2026, 4, 10)
+    poller.poll()
+
+
+def saved_days(poller):
+    return [d for d, in poller._store._db.execute("SELECT DISTINCT game_date FROM history ORDER BY 1")]
+
+
+def test_later_history_is_not_deleted_without_second_confirmation(poller, game):
+    later_history(poller, game)
+    poller.name_save("A")
+    result = poller.poll(force=True)
+    assert result.needs_name and "2026-04-20" in result.name_note
+    assert saved_days(poller) == ["2026-04-20"]
+    poller.name_save("A")  # 이전 세이브를 불러온 것이 맞다고 한 번 더 확인
+    result = poller.poll(force=True)
+    assert (result.needs_name, result.name_note) == (False, "")
+    assert saved_days(poller) == ["2026-04-10"]
+
+
+def test_choosing_another_name_keeps_later_history(poller, game):
+    later_history(poller, game)
+    poller.name_save("A"); poller.poll(force=True)
+    poller.name_save("B")
+    assert poller.poll(force=True).needs_name is False
+    assert saved_days(poller) == ["2026-04-10", "2026-04-20"]
+
+
+def test_name_is_forgotten_when_save_is_closed(poller, game):
+    game.save_path = ""
+    poller.name_save("A")
+    assert poller.poll().needs_name is False
+    good = poller._link
+    game.has_database = False
+    poller._link = (*game.build(), 77)
+    assert poller.poll().kind == "no_save"
+    game.has_database = True
+    poller._link = (*game.build(), 77)
+    assert poller.poll().needs_name is True
+
+
+def test_name_is_forgotten_when_game_loads_another_save(poller, game):
+    game.save_path = ""
+    poller.name_save("A")
+    poller.poll()
+    game.reload((2026, 4, 25))
+    assert poller.poll().needs_name is True
+
+
+def test_same_date_save_switch_is_noticed(poller, game):
+    poller.poll()
+    game.reload((2026, 4, 17))
+    assert isinstance(poller.poll(), Result)
+
+
+def test_hotkey_target_is_known_even_without_access(tmp_path):
+    def denied():
+        raise GameError("no_access", "권한 없음", pid=88)
+    p = Poller(denied, Store(tmp_path / "h.db"), Rules())
+    assert p.poll().kind == "no_access"
+    assert p.pid == 88

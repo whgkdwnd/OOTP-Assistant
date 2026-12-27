@@ -62,7 +62,7 @@ def test_save_key_falls_back_to_league_path_then_unknown(game):
 
 
 @pytest.mark.parametrize("breakage, kind", [
-    ("no_kbo_team", "not_kbo"), ("active_19", "layout"), ("active_36", "layout"),
+    ("no_kbo_team", "not_kbo"), ("active_19", "roster"), ("active_36", "roster"),
     ("names_11_percent_empty", "layout"), ("hits_over_at_bats", "layout"),
     ("no_database", "no_save"), ("date_changes_while_reading", "busy")])
 def test_refuses_bad_data(game, breakage, kind):
@@ -93,4 +93,25 @@ def test_save_key_is_found_by_scanning_only_when_unambiguous(game):
     game.stray_strings = ["hello", r"C:\s\내 리그.lg\news", r"C:\s\내 리그.lg"]
     assert read_snapshot(*game.build()).save_key == r"C:\s\내 리그.lg"
     game.stray_strings.append(r"C:\s\다른 리그.lg")
+    assert read_snapshot(*game.build()).save_key == "unknown"
+
+
+def test_roster_message_mentions_count_and_offseason(game):
+    game.break_with("active_19")
+    with pytest.raises(GameError) as e:
+        read_snapshot(*game.build())
+    assert "19명" in e.value.message and "비시즌" in e.value.message
+
+
+def test_follows_game_to_newly_loaded_save(game):
+    mem, base = game.build()
+    assert read_date(mem, base) == date(2026, 4, 17)
+    game.reload((2026, 4, 10))
+    assert read_date(mem, base) == date(2026, 4, 10)
+
+
+@pytest.mark.parametrize("text", ["http://www.lgtwins.com/x", r"C:\s\my.lgbackup\x", "twins.lg", "http://a/b.lg"])
+def test_save_scan_rejects_strings_that_are_not_save_paths(game, text):
+    game.save_path = ""
+    game.stray_strings = [text]
     assert read_snapshot(*game.build()).save_key == "unknown"

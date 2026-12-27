@@ -1,5 +1,6 @@
 """게임 메모리에서 내 구단의 Snapshot을 만들고, 이상한 값이면 거부한다."""
 import datetime
+import re
 import struct
 
 from ..models import BattingLine, LeagueTotals, Line, PitchingLine, Player, Snapshot
@@ -14,10 +15,11 @@ LAYOUT_MESSAGE = "게임 데이터를 올바르게 읽지 못했습니다. 게�
 
 
 class GameError(Exception):
-    """kind: not_running | no_save | no_access | not_kbo | layout | busy"""
+    """kind: not_running | no_save | no_access | not_kbo | layout | roster | busy"""
 
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, pid: int = 0):
         super().__init__(message)
+        self.pid = pid  # 게임은 찾았지만 읽지 못할 때도 단축키가 동작하도록 남긴다
         self.kind = kind
         self.message = message
 
@@ -47,7 +49,7 @@ def _is_database(mem: Memory, db: int) -> bool:
 
 
 def _scan(mem: Memory, base: int) -> int | None:
-    """실행 파일의 쓰기 가능한 데이터 영역에서 게임 DB를 가리키는 포인터를 찾는다."""
+    """실행 파일의 쓰기 가능한 데이터 영역에서 게임 DB를 가리키는 포인터의 위치를 찾는다."""
     if mem.read(base, 2) != b"MZ":
         return None
     pe = base + mem.number(base + 0x3C, "I")
@@ -61,29 +63,30 @@ def _scan(mem: Memory, base: int) -> int | None:
             continue
         for at in range(0, size, 4096):
             raw = mem.read(base + offset + at, min(4096, size - at)) or b""
-            for (ptr,) in struct.iter_unpack("<Q", raw[:len(raw) // 8 * 8]):
+            for i_ptr, (ptr,) in enumerate(struct.iter_unpack("<Q", raw[:len(raw) // 8 * 8])):
                 if LOW <= ptr <= HIGH and ptr % 8 == 0 and ptr not in seen:
                     seen.add(ptr)
                     if _is_database(mem, ptr):
-                        return ptr
+                        return base + offset + at + i_ptr * 8
     return None
 
 
-def _database(mem: Memory, base: int) -> int:
+def database(mem: Memory, base: int) -> int:
+    """지금 열린 세이브의 게임 DB 주소. 세이브를 바꾸면 달라질 수 있어 포인터를 매번 다시 읽는다."""
     if not mem.alive():
         raise GameError("not_running", "OOTP 27이 실행 중이 아닙니다.")
-    known = mem.databases.get(base)
-    if known and _is_database(mem, known):
+    slot = mem.slots.get(base)
+    if slot and _is_database(mem, known := mem.number(slot, "Q")):
         return known
-    found = _scan(mem, base)
-    if not found:
+    slot = _scan(mem, base)
+    if not slot:
         raise GameError("no_save", "열려 있는 세이브를 찾지 못했습니다. 게임에서 KBO 세이브를 열어주세요.")
-    mem.databases[base] = found
-    return found
+    mem.slots[base] = slot
+    return mem.number(slot, "Q")
 
 
 def read_date(mem: Memory, base: int) -> datetime.date:
-    date = _date(mem, _database(mem, base))
+    date = _date(mem, database(mem, base))
     if not date:
         raise GameError("busy", "게임이 데이터를 바꾸는 중입니다.")
     return date
@@ -123,9 +126,13 @@ def _name(mem: Memory, player: bytes) -> str:
     return (last + first if len(last) == 1 else f"{last} {first}").strip()
 
 
+# 드라이브나 네트워크 경로, 또는 saved_games 아래의 .lg 폴더만 세이브로 본다.
+_SAVE_PATH = re.compile(r"((?:[a-z]:[\\/]|\\\\|(?:.*[\\/])?saved_games[\\/]).*?[^\\/]\.lg)(?=[\\/]|$)", re.IGNORECASE)
+
+
 def _lg_path(text: str) -> str:
-    end = text.lower().find(".lg")
-    return text[:end + 3] if end > 0 else ""
+    match = _SAVE_PATH.match(text)
+    return match[1] if match and "://" not in text else ""
 
 
 def _save_key(mem: Memory, db: int, league: int) -> str:
@@ -153,9 +160,12 @@ def _possible(line: Line | None) -> bool:
 def _check(players: list[Player]) -> None:
     active = sum(p.on_first_team and p.active for p in players)
     unnamed = sum(not p.name for p in players)
-    if (active not in ACTIVE_RANGE or unnamed > MAX_UNNAMED * len(players)
+    if (unnamed > MAX_UNNAMED * len(players)
             or not all(_possible(p.first) and _possible(p.farm) for p in players)):
         raise GameError("layout", LAYOUT_MESSAGE)
+    if active not in ACTIVE_RANGE:
+        raise GameError("roster", f"1군 활성 인원이 {active}명으로 읽혀 추천하지 않습니다. "
+                                  "비시즌이 아니라면 게임 패치로 읽기 위치가 바뀌었을 수 있습니다.")
 
 
 def _total(cls, lines: list[Line]):
@@ -168,7 +178,7 @@ def _total(cls, lines: list[Line]):
 
 def read_snapshot(mem: Memory, base: int) -> Snapshot:
     date = read_date(mem, base)
-    db = _database(mem, base)
+    db = database(mem, base)
 
     leagues = {mem.number(p + L.LEAGUE_ID, "I"): p
                for p in mem.vector(mem.number(db + L.DB_WORLD, "Q") + L.WORLD_LEAGUES, MAX_LEAGUES)}

@@ -8,11 +8,12 @@ from dataclasses import dataclass, replace
 
 from .config import Rules
 from .game.memory import Memory
-from .game.reader import UNKNOWN_SAVE, GameError, read_date, read_snapshot
+from .game.reader import UNKNOWN_SAVE, GameError, database, read_date, read_snapshot
 from .models import Snapshot
 from .recommend import Report, recommend
 from .store import Recent, Store
 
+NAMED = "이름:"  # 사용자가 이름을 정한 세이브의 save_key 앞부분
 log = logging.getLogger(__name__)
 
 
@@ -23,6 +24,7 @@ class Result:
     recents: dict[int, Recent]
     demoted: dict[int, int]
     needs_name: bool  # 세이브를 구분할 수 없어 이름을 물어야 한다
+    name_note: str = ""  # 이름을 한 번 더 확인해야 하는 이유
 
 
 class Poller:
@@ -30,23 +32,32 @@ class Poller:
                  wait: Callable[[float], None] = time.sleep):
         self._open, self._store, self._rules, self._wait = open_game, store, rules, wait
         self._link: tuple[Memory, int, int] | None = None
+        self._blocked_pid = 0  # 찾았지만 권한이 없어 읽지 못한 게임
+        self._database = 0
         self._shown = None  # 마지막으로 결과를 낸 날짜
-        self._name = ""
-        self._named_at: tuple | None = None  # 이름을 확인했을 때의 (팀, 날짜)
+        self._forget_name()
 
     @property
     def pid(self) -> int:
         link = self._link
-        return link[2] if link else 0
+        return link[2] if link else self._blocked_pid
 
     def name_save(self, name: str) -> None:
-        self._name, self._named_at = name.strip(), None
+        """세이브 이름을 정한다. 빈 이름이면 다시 묻는다."""
+        name = name.strip()
+        approved = bool(name) and name == self._pending  # 경고를 보고도 같은 이름을 골랐다
+        self._forget_name()
+        self._name, self._approved = name, approved
+
+    def _forget_name(self) -> None:
+        self._name, self._pending, self._note, self._approved = "", "", "", False
+        self._named_at: tuple | None = None  # 이름을 확인했을 때의 (팀, 날짜)
 
     def _drop(self) -> None:
         if self._link:
             self._link[0].close()
-        self._link, self._shown = None, None
-        self._name, self._named_at = "", None
+        self._link, self._shown, self._database = None, None, 0
+        self._forget_name()
 
     def poll(self, force: bool = False) -> Result | GameError | None:
         for attempt in (1, 2):
@@ -63,6 +74,9 @@ class Poller:
                 self._wait(0.3)
         if error.kind == "not_running":
             self._drop()
+        elif error.kind in ("no_save", "not_kbo"):
+            self._forget_name()  # 다른 세이브를 여는 중일 수 있다
+        self._blocked_pid = error.pid
         self._shown = None
         return error
 
@@ -72,6 +86,11 @@ class Poller:
         if not self._link:
             self._link = self._open()
         mem, base, _ = self._link
+        address = database(mem, base)
+        if address != self._database:
+            if self._database:
+                self._forget_name()
+            self._database, self._shown = address, None
         if not force and self._shown and read_date(mem, base) == self._shown:
             return None
         snap = self._identify(read_snapshot(mem, base))
@@ -80,16 +99,32 @@ class Poller:
         # 개수 제한은 화면에서 포지션을 고른 뒤에 적용한다
         report = recommend(snap, recents, replace(self._rules, max_swaps=len(snap.players)))
         self._shown = snap.date
-        return Result(snap, report, recents, demoted, needs_name=not known)
+        return Result(snap, report, recents, demoted, needs_name=not known, name_note="" if known else self._note)
 
     def _identify(self, snap: Snapshot) -> Snapshot:
         if snap.save_key != UNKNOWN_SAVE or not self._name:
             return snap
         if self._named_at and (self._named_at[0] != snap.team_id or snap.date < self._named_at[1]):
-            self._name, self._named_at = "", None  # 다른 세이브일 수 있으니 다시 묻는다
+            self._forget_name()  # 다른 세이브일 수 있으니 다시 묻는다
+            return snap
+        key = NAMED + self._name
+        if not self._named_at and not self._approved and (last := self._last_date(key)) and last > snap.date:
+            # 그대로 저장하면 뒤의 기록이 지워지므로 한 번 더 확인받는다
+            name = self._name
+            self._forget_name()
+            self._pending = name
+            self._note = (f"'{name}'의 마지막 기록은 {last}로, 지금 날짜보다 뒤입니다. 이전 세이브를 불러온 것이 맞으면 "
+                          "확인을 한 번 더 누르세요. 지금 날짜 이후의 기록은 지워집니다. 다른 세이브라면 이름을 바꿔주세요.")
             return snap
         self._named_at = (snap.team_id, snap.date)
-        return replace(snap, save_key=f"이름:{self._name}")
+        return replace(snap, save_key=key)
+
+    def _last_date(self, key: str):
+        try:
+            return self._store.last_date(key)
+        except sqlite3.Error:
+            log.exception("기록 읽기 실패")
+            return None
 
     def _history(self, snap: Snapshot) -> tuple[dict[int, Recent], dict[int, int]]:
         try:

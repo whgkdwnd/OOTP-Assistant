@@ -33,7 +33,7 @@ class Memory:
         self._read = read
         self.alive = alive
         self.close = close
-        self.databases: dict[int, int] = {}  # 실행 파일 시작 주소 → 게임 DB 주소
+        self.slots: dict[int, int] = {}  # 실행 파일 시작 주소 → 게임 DB 포인터가 있는 위치
 
     def read(self, addr: int, size: int) -> bytes | None:
         return self._read(addr, size) if LOW <= addr <= HIGH else None

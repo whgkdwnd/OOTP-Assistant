@@ -169,6 +169,7 @@ class FakeGame:
         section = pe + 24 + 0xF0
         self._put(section + 8, "II", 0x1000, 0x1000)
         self._put(section + 36, "I", 0xC0000040)
+        self._db, self._world = db, world
         if self.has_database:
             self._put(BASE + 0x1000 + 0x88, "Q", db)
 
@@ -183,3 +184,15 @@ class FakeGame:
             return bytes(memory[at:at + size])
 
         return Memory(read, alive=lambda: self.running), BASE
+
+    def reload(self, date):
+        """실행 중인 게임이 다른 세이브를 새 객체로 불러온 것처럼 바꾼다. 이전 객체는 그대로 남는다."""
+        def copy(addr, size):
+            new = self._alloc(size)
+            self._m[new - BASE:new - BASE + size] = self._m[addr - BASE:addr - BASE + size]
+            return new
+        db, world = copy(self._db, 0x1A80), copy(self._world, 0x300)
+        year, month, day = date
+        self._put(world + L.WORLD_DATE, "HBB", year, day, month)
+        self._put(db + L.DB_WORLD, "Q", world)
+        self._put(BASE + 0x1000 + 0x88, "Q", db)

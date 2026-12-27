@@ -67,3 +67,24 @@ def test_asks_for_save_name_only_when_needed(qapp):
     w.name_edit.setText("내 KIA")
     w.name_button.click()
     assert names == ["내 KIA"]
+
+
+def test_shows_save_name_and_lets_user_change_it(qapp):
+    from dataclasses import replace
+    w = OverlayWindow()
+    names = []
+    w.name_given.connect(names.append)
+    r = make_result()
+    w.show_result(r)
+    assert w.change_button.isHidden()  # 경로로 구분된 세이브는 바꿀 필요가 없다
+    w.show_result(replace(r, snap=replace(r.snap, save_key="이름:내 KIA")))
+    assert "내 KIA" in w.status.text() and not w.change_button.isHidden()
+    w.change_button.click()
+    assert names == [""]
+
+
+def test_shows_name_warning(qapp):
+    from dataclasses import replace
+    w = OverlayWindow()
+    w.show_result(replace(make_result(needs_name=True), name_note="마지막 기록은 2026-04-20입니다."))
+    assert "2026-04-20" in w.name_label.text()

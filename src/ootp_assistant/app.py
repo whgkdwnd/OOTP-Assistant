@@ -67,6 +67,7 @@ class App(QObject):
         self.hotkey = FocusHotkey(self.desktop, vk_code(settings.hotkey),
                                   lambda: {os.getpid(), self.poller.pid} - {0}, self.window.toggle)
         self._hotkey_name, self._warned = settings.hotkey, False
+        self._denied = False
 
         self._thread = QThread()
         self.reader = Reader(self.poller)
@@ -111,11 +112,16 @@ class App(QObject):
     def _show(self, outcome) -> None:
         if isinstance(outcome, GameError):
             self.window.show_error(outcome)
+            if outcome.kind == "no_access" and not self._denied:
+                self._denied = True
+                self.tray.showMessage(NAME, outcome.message)
         elif outcome:
             self.window.show_result(outcome)
         self._next.start(SEARCHING_MS if isinstance(outcome, GameError) else CONNECTED_MS)
 
     def _remember_name(self, name: str) -> None:
+        if not name:
+            return
         try:
             self._name_file.write_text(name, encoding="utf-8")
         except OSError:

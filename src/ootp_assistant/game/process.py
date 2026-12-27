@@ -49,7 +49,7 @@ def open_game() -> tuple[Memory, int, int]:
     handle = kernel.OpenProcess(VM_READ | QUERY_INFORMATION, False, pid)
     if not handle:
         if ctypes.get_last_error() == ACCESS_DENIED:
-            raise GameError("no_access", "게임을 읽을 권한이 없습니다. 이 앱을 관리자 권한으로 실행해 주세요.")
+            raise GameError("no_access", "게임을 읽을 권한이 없습니다. 이 앱을 관리자 권한으로 실행해 주세요.", pid)
         raise GameError("not_running", "OOTP 27에 연결하지 못했습니다.")
     base, needed = ctypes.c_void_p(), w.DWORD()
     if not psapi.EnumProcessModules(handle, ctypes.byref(base), ctypes.sizeof(base), ctypes.byref(needed)):

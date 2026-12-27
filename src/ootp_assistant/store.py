@@ -35,6 +35,10 @@ class Store:
             self._db.executemany("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?)", [
                 (snap.save_key, day, p.id, p.on_first_team, _dump(p.first), _dump(p.farm)) for p in snap.players])
 
+    def last_date(self, save_key: str) -> datetime.date | None:
+        day = self._db.execute("SELECT MAX(game_date) FROM history WHERE save_key = ?", (save_key,)).fetchone()[0]
+        return datetime.date.fromisoformat(day) if day else None
+
     def _baseline(self, snap: Snapshot, days: int) -> str | None:
         """days일 전 이전의 가장 늦은 날짜. 없으면 올해 가장 오래된 날짜."""
         cutoff = (snap.date - datetime.timedelta(days=days)).isoformat()
