@@ -82,13 +82,20 @@ def main(folder: Path) -> None:
         print(app.platformName(), info.family(), info.styleName(), info.weight(), widths, app.devicePixelRatio())
         assert info.family().startswith("Pretendard") and widths[0] == widths[1], "글꼴이 적용되지 않음"
     for name, shown, tab in (("entry", mid_season(), None), ("diagnosis", mid_season(), DIAGNOSIS),
-                             ("base", mid_season(), DIAGNOSIS), ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
+                             ("base", mid_season(), DIAGNOSIS), ("added", mid_season(), DIAGNOSIS), ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
         window = OverlayWindow()
         window.show_result(shown)
         if tab:
             window.choose_tab(tab)
         if name == "base":
             window._choose_base("2B", next(p.id for p in shown.snap.players if p.name.startswith("로드리게스")))
+        if name == "added":
+            snap = shown.snap
+            for wanted in ("이준호", "양정율"):
+                window._picks.add(snap.save_key, "2B", next(p.id for p in snap.players + snap.rivals if p.name == wanted))
+            window._render()
+            window.add_box().button.click()
+            window.add_box().field.setText("김")
         window.show()
         app.processEvents()
         window.grab().save(str(folder / f"{name}.png"))

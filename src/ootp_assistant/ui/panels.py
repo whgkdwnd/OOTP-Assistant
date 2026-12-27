@@ -3,11 +3,11 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ..diagnose import REAL, SEASON, SLUMP
-from .style import (BODY, FAINT, GRAY, GREEN, LARGE, MUTED, RED, SMALL, TEXT, TRACK, YELLOW, label)
-from .view import OurPlayer, PlayerLine, PositionRow, SwapCard
+from .style import (BODY, FAINT, GRAY, GREEN, LARGE, MUTED, RED, SMALL, TEXT, TRACK, YELLOW, font, label)
+from .view import AddedPlayer, Found, OurPlayer, PlayerLine, PositionRow, SwapCard
 
 TRADE_NOTE = "상대 선수는 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
 ADJUST_NOTE = "보정 성적은 기록이 적으면 리그 평균에 가깝게, 2군 기록은 낮춰서 본 값입니다."
@@ -149,9 +149,87 @@ def swap_detail(card: SwapCard, days: int, column: QVBoxLayout) -> None:
     column.addWidget(label(ADJUST_NOTE, SMALL, color=FAINT, wrap=True))
 
 
-def our_player_row(p: OurPlayer, selected: bool) -> ListRow:
+def button(text: str, size: int = BODY, height: int = 32, name: str = "", strong: bool = False) -> QPushButton:
+    made = QPushButton(text, objectName=name)
+    made.setFont(font(size, strong))
+    made.setFixedHeight(height)
+    made.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    return made
+
+
+def _remove_button(id: int, remove: Callable[[int], None]) -> QPushButton:
+    made = button("✕", SMALL, 16, "remove")
+    made.setFixedWidth(16)
+    made.setToolTip("추가한 선수에서 빼기")
+    made.clicked.connect(lambda: remove(id))
+    return made
+
+
+class NameField(QLineEdit):
+    """한글을 조합하는 중에도 지금까지 친 글자를 알려준다."""
+    typed = Signal(str)
+
+    def __init__(self):
+        super().__init__(placeholderText="선수 이름", maxLength=30)
+        self.setFont(font())
+        self.textChanged.connect(self.typed)
+
+    def inputMethodEvent(self, event) -> None:
+        super().inputMethodEvent(event)
+        self.typed.emit(self.text() + event.preeditString())
+
+
+class AddBox(QWidget):
+    """누르면 검색칸이 열리고, 결과를 누르면 그 선수를 추가한다."""
+
+    def __init__(self, search: Callable[[str], tuple[Found, ...]], add: Callable[[int], None]):
+        super().__init__()
+        self._search, self._add, self._rows = search, add, []
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        self.button = button("+ 선수 추가", SMALL, 28, "add")
+        self.button.clicked.connect(self._open)
+        self.field = NameField()
+        self.field.typed.connect(self._show)
+        self.field.hide()
+        column.addWidget(self.button)
+        column.addWidget(self.field)
+        self._found = QVBoxLayout()
+        self._found.setSpacing(0)
+        column.addLayout(self._found)
+
+    def results(self) -> list[ListRow]:
+        return self._rows
+
+    def _open(self) -> None:
+        self.button.hide()
+        self.field.show()
+        self.field.setFocus()
+
+    def _show(self, text: str) -> None:
+        while item := self._found.takeAt(0):
+            item.widget().hide()
+            item.widget().setParent(None)
+            item.widget().deleteLater()
+        self._rows = []
+        for f in self._search(text):
+            row = ListRow(line(label(f.name, width=92), label(f"{f.where} · {f.position}", SMALL, color=FAINT), None,
+                               label(f.season, width=44, right=True), spacing=4, margins=(8, 0, 8, 0)), 28)
+            row.setObjectName("base")
+            row.select(False)
+            row.clicked.connect(lambda id=f.id: self._add(id))
+            self._rows.append(row)
+            self._found.addWidget(row)
+        if text.strip() and not self._rows:
+            self._found.addWidget(label("찾는 선수가 없습니다", SMALL, color=FAINT))
+
+
+def our_player_row(p: OurPlayer, selected: bool, remove: Callable[[int], None]) -> ListRow:
     tags = [label(text, SMALL, strong=True, color=color)
             for on, text, color in ((p.regular, "주전", YELLOW), (p.injured, "부상", RED)) if on]
+    if p.added:
+        tags.append(_remove_button(p.id, remove))
     row = ListRow(line(label(p.name, width=(116, 84, 60)[len(tags)]), *tags, None,
                        label(p.amount, SMALL, color=FAINT), label(p.season, strong=True, width=44, right=True),
                        spacing=4, margins=(8, 0, 8, 0)), 28)
@@ -159,8 +237,19 @@ def our_player_row(p: OurPlayer, selected: bool) -> ListRow:
     return row
 
 
-def position_detail(row: PositionRow, choose: Callable[[int], None], column: QVBoxLayout) -> None:
-    """choose: 비교 기준 선수를 눌렀을 때 부른다."""
+def _added_player(p: AddedPlayer, remove: Callable[[int], None], column: QVBoxLayout) -> None:
+    column.addLayout(line(label(p.name, width=104), None, label(f"{p.where} · {p.amount}", SMALL, color=FAINT),
+                          label(p.season, strong=True, width=44, right=True), spacing=4))
+    note = label(p.note, SMALL, color={True: GREEN, False: RED, None: FAINT}[p.better], wrap=True)
+    row = line(note, _remove_button(p.id, remove), spacing=4)
+    row.setStretch(0, 1)
+    column.addLayout(row)
+    column.addSpacing(8)
+
+
+def position_detail(row: PositionRow, choose: Callable[[int], None], remove: Callable[[int], None], box: AddBox,
+                    column: QVBoxLayout) -> None:
+    """choose: 비교 기준 선수를 눌렀을 때, remove: 추가한 선수를 뺄 때 부른다."""
     column.addLayout(line(label(row.role, strong=True, color=YELLOW),
                           label(row.tag, SMALL, strong=True, color=TAG_COLORS.get(row.tag, GRAY)), None))
     column.addSpacing(4)
@@ -171,11 +260,19 @@ def position_detail(row: PositionRow, choose: Callable[[int], None], column: QVB
                               label("누르면 비교 기준이 됩니다", SMALL, color=FAINT), None))
         column.addSpacing(4)
         for p in row.players:
-            ours = our_player_row(p, p.id == row.base)
+            ours = our_player_row(p, p.id == row.base, remove)
             ours.setObjectName("base")
             ours.clicked.connect(lambda id=p.id: choose(id))
             column.addWidget(ours)
-        column.addSpacing(16)
+        column.addSpacing(12)
+    if row.added:
+        column.addWidget(label("내가 추가한 선수", SMALL, strong=True, color=MUTED))
+        column.addSpacing(4)
+        for p in row.added:
+            _added_player(p, remove, column)
+        column.addSpacing(4)
+    column.addWidget(box)
+    column.addSpacing(16)
     if not row.groups:
         column.addWidget(label(row.none, SMALL, color=MUTED, wrap=True))
     for name, players in row.groups:

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from ..config import Rules
 from ..diagnose import CLUBS, SLUMP, Diagnosis, Market, Ranked, Standing, Target, Weakness
 from ..models import Line, PitchingLine, Player, Snapshot
-from ..recommend import Report, Swap, role, season_line, trend
+from ..recommend import Report, Swap, enough, role, season_line, trend
 from ..store import Recent
 
 GROUPS = {
@@ -71,6 +71,30 @@ class OurPlayer:
     injured: bool
     amount: str
     season: str
+    added: bool = False  # 주 포지션은 다르지만 사용자가 추가했다
+
+
+@dataclass(frozen=True)
+class AddedPlayer:
+    """사용자가 추가한 상대 구단 선수나 우리 2군 선수."""
+    id: int
+    name: str
+    where: str  # 예: 두산 1군
+    amount: str
+    season: str
+    note: str  # 기준 선수와 비교한 결과
+    better: bool | None  # 비교할 수 없으면 None
+
+
+@dataclass(frozen=True)
+class Found:
+    """선수 검색 결과."""
+    id: int
+    name: str
+    where: str
+    position: str
+    amount: str
+    season: str
 
 
 @dataclass(frozen=True)
@@ -87,6 +111,7 @@ class PositionRow:
     regular: str = ""  # 주전 이름. 투수는 인원수
     players: tuple[OurPlayer, ...] = ()
     base: int | None = None  # 후보와 비교하는 선수
+    added: tuple[AddedPlayer, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,9 +224,38 @@ def _rank(s: Standing | None) -> str:
     return f"{s.rank}위" if s.clubs >= CLUBS else f"{s.rank}/{s.clubs}위"
 
 
+def _where(snap: Snapshot, p: Player) -> str:
+    club = "우리" if p.club_id == snap.team_id else dict(snap.clubs).get(p.club_id, "?")
+    return f"{club} {'1군' if p.on_first_team else '2군'}"
+
+
+def _season(p: Player) -> tuple[str, str]:
+    line = season_line(p)
+    return (_amount(line) + _unit(line), _rate(line)) if line else ("기록 없음", NONE)
+
+
+def search_players(snap: Snapshot, code: str, text: str, exclude: tuple[int, ...] = (), limit: int = 6) -> tuple[Found, ...]:
+    """이름에 text가 들어간 KBO 구단 선수. 투수 자리에는 투수만, 타자 자리에는 타자만 찾는다."""
+    wanted, pitchers = "".join(text.split()).casefold(), code in ("SP", "RP")
+    if not wanted:
+        return ()
+
+    def played(p: Player) -> int:
+        line = season_line(p)
+        return (line.outs if isinstance(line, PitchingLine) else line.pa) if line else 0
+
+    found = [p for p in snap.players + snap.rivals if (p.position == 1) == pitchers and p.id not in exclude
+             and wanted in "".join(p.name.split()).casefold()]
+    found.sort(key=lambda p: (-played(p), p.id))
+    return tuple(Found(p.id, p.name, _where(snap, p), _position(p), *_season(p)) for p in found[:limit])
+
+
 def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules(),
-                    bases: dict[str, int] | None = None) -> DiagnosisView:
-    """bases: 사용자가 고른 {포지션: 비교 기준 선수 ID}. 고르지 않은 약점은 주전과 비교한다."""
+                    bases: dict[str, int] | None = None,
+                    added: dict[str, tuple[int, ...]] | None = None) -> DiagnosisView:
+    """bases: 사용자가 고른 {포지션: 비교 기준 선수 ID}. 고르지 않은 약점은 주전과 비교한다.
+    added: 사용자가 추가한 {포지션: 선수 ID들}."""
+    everyone = {p.id: p for p in snap.players + snap.rivals}
     clubs, market = dict(snap.clubs), Market(snap, rules)
 
     def candidate(t: Target) -> PlayerLine:
@@ -215,10 +269,28 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules()
                           _amount(line) + _unit(line), _rate(line), note=note,
                           club="" if own else clubs.get(p.club_id, "?"))
 
+    def compare(p: Player, base: Player | None) -> AddedPlayer:
+        line, gap = season_line(p), market.gap(base, p) if base else None
+        if gap is None:
+            note = "비교할 우리 1군 선수가 없습니다" if line and not base else "올해 기록이 없어 비교할 수 없습니다"
+        else:
+            pitcher = isinstance(line, PitchingLine)
+            sign = "-" if (gap >= 0) == pitcher else "+"  # ERA는 낮을수록 좋다
+            note = f"{base.name}보다 보정 {_stat(line)} {sign}{_number(abs(gap), line)}"
+            if not enough(line, rules.min_pa, rules.min_ip):
+                note += " · 기록 적음"
+        if p.injured:
+            note += " · 부상"
+        return AddedPlayer(p.id, p.name, _where(snap, p), *_season(p), note, None if gap is None else gap >= 0)
+
     def row(x: Weakness | Ranked, tag: str) -> PositionRow:
-        ours = market.regulars(x.role)
+        main_players = market.regulars(x.role)
+        extra = [everyone[id] for id in (added or {}).get(x.role, ()) if id in everyone and everyone[id] not in main_players]
+        ours = main_players + tuple(p for p in extra if p.club_id == snap.team_id and p.on_first_team and p.first)
         pitchers = x.role in ("SP", "RP")
         chosen = next((p for p in ours if p.id == (bases or {}).get(x.role)), None)
+        if not main_players and ours:
+            chosen = chosen or ours[0]
         base, groups = chosen, []
         if chosen:
             groups = list(zip(("우리 2군", "상대 1군", "상대 2군"), market.targets(x.role, chosen)))
@@ -238,10 +310,12 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules()
             POSITION_NAMES[x.role], tag, _rank(main), _rank(x.season) if diagnosis.days else "",
             (main.clubs + 1 - main.rank) / main.clubs if main else 0, _summary(x.recent, x.season),
             tuple((name, tuple(candidate(t) for t in found)) for name, found in groups), none, x.role,
-            (f"{len(ours)}명" if pitchers else ours[0].name) if ours else NONE,
-            tuple(OurPlayer(p.id, p.name, p is ours[0] and not pitchers, p.injured,
-                            _amount(p.first) + _unit(p.first), _rate(p.first)) for p in ours),
-            base.id if base else None)
+            (f"{len(main_players)}명" if pitchers else main_players[0].name) if main_players else NONE,
+            tuple(OurPlayer(p.id, p.name, p in main_players[:1] and not pitchers, p.injured,
+                            _amount(p.first) + _unit(p.first), _rate(p.first), p not in main_players)
+                  for p in ours),
+            base.id if base else None,
+            tuple(compare(p, base or (ours[0] if ours else None)) for p in extra if p not in ours))
 
     rows = [row(w, w.kind) for w in diagnosis.weaknesses]
     rows += [row(o, "") for o in diagnosis.others]

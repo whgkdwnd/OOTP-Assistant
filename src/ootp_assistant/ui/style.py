@@ -24,6 +24,9 @@ QScrollArea, #body {{ background: transparent; border: none; }}
 QPushButton {{ background: {PANEL}; color: {MUTED}; border: none; border-radius: 6px; padding: 0 14px; }}
 #filter {{ padding: 0 8px; }}
 #action {{ background: {ACCENT}; color: {TEXT}; }}
+#remove {{ background: transparent; padding: 0; }}
+#remove:hover {{ color: {RED}; }}
+#add {{ background: {TRACK}; }}
 #plain {{ background: transparent; padding: 0 4px; }}
 QPushButton:hover {{ background: {SELECTED}; color: {TEXT}; }}
 QPushButton:checked {{ background: {ACCENT}; color: {TEXT}; }}

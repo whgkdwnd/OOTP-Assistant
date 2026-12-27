@@ -107,6 +107,12 @@ class Market:
         found = [p for p in self._by_role.get(name, ()) if p.on_first_team and p.club_id == self._team]
         return tuple(sorted(found, key=lambda p: (-sample_size(p.first), p.id)))
 
+    def gap(self, base: Player, p: Player) -> float | None:
+        """p의 보정 성적이 base보다 좋은 정도. 비교할 기록이 없으면 None."""
+        if base.id not in self._scores or p.id not in self._scores:
+            return None
+        return better(base.first, self._scores[p.id], self._scores[base.id])
+
     def targets(self, name: str, base: Player) -> tuple[tuple[Target, ...], tuple[Target, ...], tuple[Target, ...]]:
         """base보다 뚜렷하게 나은 (우리 2군, 상대 1군, 상대 2군) 선수."""
         rules, scores = self._rules, self._scores

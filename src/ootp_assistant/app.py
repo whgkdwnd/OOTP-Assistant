@@ -15,6 +15,7 @@ from .game.reader import GameError
 from .store import Store
 from .ui import placement
 from .ui.hotkey import FocusHotkey, WindowsDesktop, vk_code
+from .ui.picks import Picks
 from .ui.window import OverlayWindow
 from .worker import Poller
 
@@ -60,7 +61,7 @@ class App(QObject):
             store = Store(":memory:")
             warnings.append("기록 파일을 열지 못해 최근 성적이 이번 실행 동안만 쌓입니다.")
 
-        self.window = OverlayWindow(settings.rules, settings.hotkey)
+        self.window = OverlayWindow(settings.rules, settings.hotkey, Picks(folder / "added.json"))
         if self._name_file.exists():
             self.window.suggest_name(self._name_file.read_text(encoding="utf-8", errors="ignore").strip())
         self._place_file = folder / "window.json"

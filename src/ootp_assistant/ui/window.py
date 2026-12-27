@@ -8,22 +8,15 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QPu
 from ..config import Rules
 from ..game.reader import GameError
 from ..worker import NAMED, Result
-from .panels import (ListRow, heading, line, player_line, position_detail, position_header, position_row, swap_detail,
+from .panels import (AddBox, ListRow, button, heading, line, player_line, position_detail, position_header, position_row, swap_detail,
                      swap_row)
+from .picks import Picks
 from .style import FAINT, MUTED, SHEET, SMALL, font, label
-from .view import GROUPS, build_diagnosis, build_view
+from .view import GROUPS, PositionRow, build_diagnosis, build_view, search_players
 
 ASK_NAME = "최근 성적을 쌓으려면 이 세이브의 이름을 정해주세요. 같은 세이브에는 항상 같은 이름을 쓰세요."
 ENTRY, DIAGNOSIS = "엔트리 점검", "팀 진단"
 HEADER_HEIGHT = 56  # 끌어서 창을 옮길 수 있는 위쪽 영역
-
-
-def _button(text: str, size: int, height: int, name: str = "", strong: bool = False) -> QPushButton:
-    button = QPushButton(text, objectName=name)
-    button.setFont(font(size, strong))
-    button.setFixedHeight(height)
-    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    return button
 
 
 def _scroll(name: str = "") -> QScrollArea:
@@ -93,13 +86,14 @@ class OverlayWindow(QWidget):
     closed = Signal()
     name_given = Signal(str)
 
-    def __init__(self, rules: Rules = Rules(), hotkey: str = "F2"):
+    def __init__(self, rules: Rules = Rules(), hotkey: str = "F2", picks: Picks | None = None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self._rules, self._result, self._group, self._tab = rules, None, "전체", ENTRY
         self._items: list[tuple[object, ListRow, Callable[[QVBoxLayout], None]]] = []  # (구분값, 줄, 상세 그리기)
         self._picked: dict[str, object] = {}  # 탭마다 고른 항목
         self._bases: dict[str, int] = {}  # 팀 진단에서 고른 {포지션: 비교 기준 선수 ID}
+        self._picks = picks or Picks()  # 팀 진단에 직접 추가한 선수
         self._swap_count = 0
         self._grab = None
         self._edges: list[Edge] = []
@@ -114,13 +108,13 @@ class OverlayWindow(QWidget):
 
         self._tabs = QButtonGroup(self)
         for tab in (ENTRY, DIAGNOSIS):
-            button = _button(tab, 14, 32, strong=True)
-            button.setCheckable(True)
-            button.setChecked(tab == self._tab)
-            button.clicked.connect(lambda _=False, t=tab: self.choose_tab(t))
-            self._tabs.addButton(button)
+            choice = button(tab, 14, 32, strong=True)
+            choice.setCheckable(True)
+            choice.setChecked(tab == self._tab)
+            choice.clicked.connect(lambda _=False, t=tab: self.choose_tab(t))
+            self._tabs.addButton(choice)
         self.team, self.date = label("", strong=True), label("", color=MUTED)
-        self.close_button = _button("✕", 14, 32, "plain")
+        self.close_button = button("✕", 14, 32, "plain")
         self.close_button.clicked.connect(self.toggle)
         layout.addLayout(line(*self._tabs.buttons(), None, self.team, self.date, self.close_button))
         layout.addSpacing(16)
@@ -136,7 +130,7 @@ class OverlayWindow(QWidget):
         self.name_label = label(ASK_NAME, SMALL, color=MUTED, wrap=True)
         self.name_edit = QLineEdit(placeholderText="예: 내 KIA", maxLength=60)
         self.name_edit.setFont(font())
-        self.name_button = _button("확인", 14, 32, "action")
+        self.name_button = button("확인", 14, 32, "action")
         self.name_button.clicked.connect(self._give_name)
         self.name_edit.returnPressed.connect(self._give_name)
         bar.addWidget(self.name_label)
@@ -159,11 +153,11 @@ class OverlayWindow(QWidget):
         self.filter_bar = QWidget()
         filters = QButtonGroup(self)
         for group in GROUPS:
-            button = _button(group, SMALL, 24, "filter")
-            button.setCheckable(True)
-            button.setChecked(group == self._group)
-            button.clicked.connect(lambda _=False, g=group: self.choose_group(g))
-            filters.addButton(button)
+            choice = button(group, SMALL, 24, "filter")
+            choice.setCheckable(True)
+            choice.setChecked(group == self._group)
+            choice.clicked.connect(lambda _=False, g=group: self.choose_group(g))
+            filters.addButton(choice)
         self.filter_bar.setLayout(line(*filters.buttons(), None, spacing=4, margins=(0, 0, 0, 16)))
         left.addWidget(self.filter_bar)
         self.list_area = _scroll()
@@ -179,7 +173,7 @@ class OverlayWindow(QWidget):
         layout.addSpacing(12)
 
         self.info, self.status = label("", SMALL, color=FAINT), label("연결 안 됨", SMALL, color=FAINT)
-        self.change_button = _button("세이브 변경", SMALL, 16, "plain")
+        self.change_button = button("세이브 변경", SMALL, 16, "plain")
         self.change_button.clicked.connect(lambda: self.name_given.emit(""))
         self.change_button.hide()
         layout.addLayout(line(self.info, None, self.status, self.change_button,
@@ -244,8 +238,8 @@ class OverlayWindow(QWidget):
 
     def choose_tab(self, tab: str) -> None:
         self._tab = tab
-        for button in self._tabs.buttons():
-            button.setChecked(button.text() == tab)
+        for choice in self._tabs.buttons():
+            choice.setChecked(choice.text() == tab)
         self._render()
 
     def choose_group(self, group: str) -> None:
@@ -260,6 +254,12 @@ class OverlayWindow(QWidget):
 
     def base_rows(self) -> list[ListRow]:
         return self.detail_area.widget().findChildren(ListRow)
+
+    def add_box(self) -> AddBox:
+        return self.detail_area.widget().findChild(AddBox)
+
+    def remove_buttons(self) -> list[QPushButton]:
+        return self.detail_area.widget().findChildren(QPushButton, "remove")
 
     def suggest_name(self, name: str) -> None:
         self.name_edit.setText(name)
@@ -347,7 +347,8 @@ class OverlayWindow(QWidget):
                     column.addLayout(player_line(p))
 
     def _add_diagnosis(self, column: QVBoxLayout, r: Result) -> None:
-        view = build_diagnosis(r.snap, r.diagnosis, self._rules, self._bases)
+        view = build_diagnosis(r.snap, r.diagnosis, self._rules, self._bases,
+                               self._picks.of(r.snap.save_key))
         self.info.setText(f"최근 {view.days}일 기준" if view.days else "최근 기록 수집 중 · 시즌 순위로 표시")
         if view.empty:
             column.addWidget(label(view.empty, SMALL, color=MUTED, wrap=True))
@@ -355,4 +356,14 @@ class OverlayWindow(QWidget):
         column.addLayout(position_header(not view.days, view.days))
         column.addSpacing(4)
         for row in view.rows:
-            self._add(column, row.role, position_row(row), lambda to, x=row: position_detail(x, lambda id: self._choose_base(x.code, id), to))
+            self._add(column, row.role, position_row(row), lambda to, x=row: self._draw_position(x, r, to))
+
+    def _draw_position(self, row: PositionRow, r: Result, column: QVBoxLayout) -> None:
+        def change(action: Callable[[str, str, int], None], player: int) -> None:
+            action(r.snap.save_key, row.code, player)
+            self._render()
+
+        shown = tuple(p.id for p in row.players + row.added)
+        box = AddBox(lambda text: search_players(r.snap, row.code, text, shown), lambda id: change(self._picks.add, id))
+        position_detail(row, lambda id: self._choose_base(row.code, id), lambda id: change(self._picks.remove, id), box,
+                        column)

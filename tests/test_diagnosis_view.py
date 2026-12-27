@@ -4,7 +4,7 @@ import pytest
 
 from builders import batting, down, pitching, player, snapshot, up
 from ootp_assistant.diagnose import Diagnosis, Ranked, Standing, Target, Weakness
-from ootp_assistant.ui.view import build_diagnosis
+from ootp_assistant.ui.view import build_diagnosis, search_players
 
 SNAP = replace(snapshot(down("2B")), clubs=((1, "KIA"), (3, "두산"), (4, "LG")))
 
@@ -154,3 +154,85 @@ def test_choosing_base_player_in_slump_also_looks_at_rivals():
 def test_unknown_base_player_falls_back_to_default():
     main, _, snap = squad()
     assert one(snap, "진짜 약점", {"2B": 99999}).base == main.id
+
+
+def crowd():
+    """2루 주전, 유격수가 주 포지션인 우리 선수, 우리 2군, 상대 선수들."""
+    main, sub, snap = squad()
+    short = replace(down("SS", 150, .700, name="김유격"), club_id=1)
+    farm = replace(up("SS", 80, .950, name="김이군"), club_id=1)
+    rival = replace(down("3B", 200, 1.100, name="김상대"), club_id=3)
+    arm = replace(player("P", pitching(60, 3.), name="김투수"), club_id=3)
+    rookie = replace(player("CF", None, name="김신인"), club_id=4)
+    snap = replace(snap, players=(main, sub, short, farm), rivals=(rival, arm, rookie))
+    return main, short, farm, rival, arm, rookie, snap
+
+
+def with_added(snap, *players, bases=None, weak=False):
+    s = standing(.9, 5)
+    d = (Diagnosis((WEAK,), (), 14, True) if weak else Diagnosis((), (), 14, True, (Ranked("2B", s, s),)))
+    return build_diagnosis(snap, d, bases=bases or {}, added={"2B": tuple(p.id for p in players)}).rows[0]
+
+
+def test_search_finds_same_kind_of_player_by_part_of_name():
+    main, short, farm, rival, arm, rookie, snap = crowd()
+    found = search_players(snap, "2B", " 김 ", exclude=(short.id,))
+    assert [(f.name, f.where, f.position) for f in found] == [
+        ("김상대", "두산 1군", "3루"), ("김이군", "우리 2군", "유격"), ("김신인", "LG 1군", "중견")]
+    assert [f.name for f in search_players(snap, "SP", "김")] == ["김투수"]
+    assert search_players(snap, "2B", "  ") == ()
+    assert len(search_players(snap, "2B", "김", limit=2)) == 2
+
+
+def test_search_ignores_spaces_in_names():
+    *_, rival, _, _, snap = crowd()
+    snap = replace(snap, rivals=(replace(rival, name="로드리게스 데이비슨"),))
+    assert len(search_players(snap, "2B", "로드리게스데이")) == 1
+
+
+def test_added_rival_and_farm_player_are_compared_with_base():
+    main, short, farm, rival, arm, rookie, snap = crowd()
+    r = with_added(snap, rival, rookie)
+    assert [(a.id, a.name, a.where) for a in r.added] == [
+        (rival.id, "김상대", "두산 1군"), (rookie.id, "김신인", "LG 1군")]
+    assert r.added[0].note.startswith("주전이보다 보정 OPS +.") and r.added[0].better is True
+    assert (r.added[1].note, r.added[1].better) == ("올해 기록이 없어 비교할 수 없습니다", None)
+    assert with_added(snap, farm).added[0].where == "우리 2군"
+
+
+def test_added_note_warns_about_small_sample_and_injury():
+    main, *_, rival, _, _, snap = crowd()
+    poor = replace(rival, first=batting(15, .100), injured=True)
+    a, = with_added(replace(snap, rivals=(poor,)), poor).added
+    assert a.better is False and "보정 OPS -." in a.note
+    assert a.note.endswith("기록 적음 · 부상")
+
+
+def test_added_pitcher_note_uses_era_direction():
+    ours = replace(player("P", pitching(60, 6.0, g=9, gs=9), name="우리투"), club_id=1)
+    good = replace(player("P", pitching(60, 2.0, g=9, gs=9), name="좋은투"), club_id=3)
+    s = standing(.9, 5)
+    r = build_diagnosis(replace(SNAP, players=(ours,), rivals=(good,)),
+                        Diagnosis((), (), 14, True, (Ranked("SP", s, s),)), added={"SP": (good.id,)}).rows[0]
+    assert r.added[0].note.startswith("우리투보다 보정 ERA -") and r.added[0].better is True
+
+
+def test_added_first_team_player_of_ours_can_be_base():
+    main, short, farm, rival, *_, snap = crowd()
+    r = with_added(snap, short)
+    assert r.added == ()
+    assert [(p.name, p.regular, p.added) for p in r.players] == [
+        ("주전이", True, False), ("백업이", False, False), ("김유격", False, True)]
+    r = with_added(snap, short, bases={"2B": short.id})
+    assert r.base == short.id and r.none.startswith("김유격보다")
+
+
+def test_added_player_is_base_when_nobody_plays_the_position():
+    main, short, *_, snap = crowd()
+    r = with_added(replace(snap, players=(short,)), short, weak=True)
+    assert r.base == short.id and r.regular == "–"
+
+
+def test_missing_added_player_is_skipped():
+    *_, snap = crowd()
+    assert build_diagnosis(snap, DIAGNOSIS, added={"2B": (99999,)}).rows[0].added == ()

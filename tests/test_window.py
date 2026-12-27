@@ -333,3 +333,47 @@ def test_content_fits_at_smallest_size(qapp):
         qapp.processEvents()
         for area in (w.list_area, w.detail_area):
             assert area.widget().minimumSizeHint().width() <= area.viewport().width(), tab
+
+
+def test_search_add_and_remove_player(qapp):
+    from dataclasses import replace
+    from test_diagnosis_view import crowd
+    *_, rival, _, _, snap = crowd()
+    w = OverlayWindow()
+    w.show_result(replace(diagnosed(), snap=snap))
+    w.choose_tab("팀 진단")
+    w.show()
+    box = w.add_box()
+    assert box.field.isHidden()
+    box.button.click()
+    assert not box.field.isHidden()
+    box.field.setText("김상")
+    assert "두산 1군" in texts(box)
+    QTest.mouseClick(box.results()[0], Qt.MouseButton.LeftButton)
+    assert "김상대" in detail_text(w) and "보정 OPS +." in detail_text(w)
+    w.show_result(w._result)
+    assert "김상대" in detail_text(w)
+    w.remove_buttons()[0].click()
+    assert "김상대" not in detail_text(w)
+
+
+def test_search_says_when_nobody_matches(qapp):
+    w = OverlayWindow()
+    w.show_result(with_squad())
+    w.choose_tab("팀 진단")
+    box = w.add_box()
+    box.button.click()
+    box.field.setText("없는이름")
+    assert "찾는 선수가 없습니다" in texts(box) and box.results() == []
+
+
+def test_search_works_while_hangul_is_being_composed(qapp):
+    from PySide6.QtGui import QInputMethodEvent
+    w = OverlayWindow()
+    w.show_result(with_squad())
+    w.choose_tab("팀 진단")
+    w.show()
+    box = w.add_box()
+    box.button.click()
+    qapp.sendEvent(box.field, QInputMethodEvent("상", []))
+    assert len(box.results()) == 1
