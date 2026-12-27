@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from builders import batting, down, pitching, snapshot, up
+from builders import batting, down, pitching, player, snapshot, up
 from ootp_assistant.diagnose import Diagnosis, Ranked, Standing, Target, Weakness
 from ootp_assistant.ui.view import build_diagnosis
 
@@ -80,7 +80,7 @@ def test_position_without_recent_rank_keeps_columns_honest():
 
 def test_other_positions_explain_missing_candidates():
     r = rows(DIAGNOSIS)[1]
-    assert (r.groups, r.none) == ((), "약점이 아니라서 보강 후보를 찾지 않았습니다")
+    assert (r.groups, r.none) == ((), "약점이 아니라서 보강 후보를 찾지 않았습니다.")
 
 
 def test_period_and_empty_text():
@@ -102,3 +102,55 @@ def test_missing_regular_text():
 def test_unreadable_rivals_text():
     v = build_diagnosis(replace(SNAP, rivals_ok=False), Diagnosis())
     assert v.empty == "다른 구단의 기록을 올바르게 읽지 못해 진단하지 않습니다"
+
+
+def squad():
+    """2루 주전(좋음)과 백업(나쁨), 그 사이 성적의 상대 선수."""
+    main = replace(down("2B", 200, .900, name="주전이"), club_id=1)
+    sub = replace(down("2B", 100, .300, name="백업이", injured=True), club_id=1)
+    rival = replace(down("2B", 200, .850, name="상대이"), club_id=3)
+    return main, sub, replace(SNAP, players=(sub, main), rivals=(rival,))
+
+
+def one(snap, kind=None, bases=None):
+    s = standing(.900, 5)
+    d = (Diagnosis((replace(WEAK, kind=kind),), (), 14, True) if kind else
+         Diagnosis((), (), 14, True, (Ranked("2B", s, s),)))
+    return build_diagnosis(snap, d, bases=bases or {}).rows[0]
+
+
+def test_shows_our_regular_and_backups():
+    main, sub, snap = squad()
+    r = one(snap, "진짜 약점")
+    assert [(p.id, p.name, p.regular, p.injured, p.amount, p.season) for p in r.players] == [
+        (main.id, "주전이", True, False, "200타석", ".900"), (sub.id, "백업이", False, True, "100타석", ".300")]
+    assert (r.regular, r.base) == ("주전이", main.id)
+
+
+def test_pitchers_have_no_single_regular():
+    arms = tuple(replace(player("P", pitching(ip, 4., g=9, gs=9), name=f"투수{ip}"), club_id=1) for ip in (60, 40))
+    s = standing(.9, 5)
+    r = build_diagnosis(replace(SNAP, players=arms), Diagnosis((), (), 14, True, (Ranked("SP", s, s),))).rows[0]
+    assert (r.regular, [p.regular for p in r.players]) == ("2명", [False, False])
+
+
+def test_choosing_base_player_finds_candidates_even_when_not_weak():
+    main, sub, snap = squad()
+    r = one(snap)
+    assert (r.base, r.groups) == (None, ()) and "선수를 누르면" in r.none
+    r = one(snap, bases={"2B": sub.id})
+    assert r.base == sub.id
+    assert [c.name for c in dict(r.groups)["상대 1군"]] == ["상대이"]
+    r = one(snap, bases={"2B": main.id})
+    assert dict(r.groups)["상대 1군"] == () and r.none == "주전이보다 뚜렷하게 나은 선수가 없습니다"
+
+
+def test_choosing_base_player_in_slump_also_looks_at_rivals():
+    main, sub, snap = squad()
+    assert [name for name, _ in one(snap, "일시 부진").groups] == ["우리 2군"]
+    assert len(one(snap, "일시 부진", {"2B": sub.id}).groups) == 3
+
+
+def test_unknown_base_player_falls_back_to_default():
+    main, _, snap = squad()
+    assert one(snap, "진짜 약점", {"2B": 99999}).base == main.id

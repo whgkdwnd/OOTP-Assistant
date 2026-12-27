@@ -90,52 +90,66 @@ def _standings(snap: Snapshot, lines: dict[int, Line], rules: Rules) -> dict[str
     return out
 
 
-def _targets(snap: Snapshot, name: str, scores: dict[int, float], rules: Rules) -> tuple[tuple[Target, ...], ...] | None:
-    """(우리 2군, 상대 1군, 상대 2군) 보강 후보. 비교할 우리 1군 선수가 없으면 None."""
-    same = [p for p in snap.players + snap.rivals if p.id in scores and role(p) == name]
-    regulars = [p for p in same if p.on_first_team and p.club_id == snap.team_id]
-    if not regulars:
-        return None
-    regular = max(regulars, key=lambda p: (sample_size(p.first), -p.id))
+class Market:
+    """역할별 우리 1군 선수와, 그 선수보다 나은 보강 후보."""
 
-    def gap(p: Player) -> float:
-        return better(regular.first, scores[p.id], scores[regular.id])
+    def __init__(self, snap: Snapshot, rules: Rules):
+        self._team, self._rules = snap.team_id, rules
+        everyone = snap.players + snap.rivals
+        self._scores = {p.id: s for p in everyone if (s := score(p, snap, rules)) is not None}
+        self._by_role: dict[str, list[Player]] = {}
+        for p in everyone:
+            if p.id in self._scores:
+                self._by_role.setdefault(role(p), []).append(p)
 
-    proven = [p for p in same if not p.injured and enough(season_line(p), rules.min_pa, rules.min_ip)]
-    good = [p for p in proven if gap(p) >= min_gap(p, rules)]
+    def regulars(self, name: str) -> tuple[Player, ...]:
+        """우리 1군 선수. 시즌 타석(이닝)이 많은 순이라 첫 번째가 주전이다."""
+        found = [p for p in self._by_role.get(name, ()) if p.on_first_team and p.club_id == self._team]
+        return tuple(sorted(found, key=lambda p: (-sample_size(p.first), p.id)))
 
-    def target(p: Player) -> Target:
-        first_team = [q for q in proven if q.on_first_team and q.club_id == p.club_id]
-        blocked = not p.on_first_team and any(better(q.first, scores[q.id], scores[p.id]) > 0 for q in first_team)
-        return Target(p, gap(p), sum(q in good for q in first_team), blocked)
+    def targets(self, name: str, base: Player) -> tuple[tuple[Target, ...], tuple[Target, ...], tuple[Target, ...]]:
+        """base보다 뚜렷하게 나은 (우리 2군, 상대 1군, 상대 2군) 선수."""
+        rules, scores = self._rules, self._scores
 
-    def pick(own: bool, on_first: bool) -> tuple[Target, ...]:
-        found = [target(p) for p in good if (p.club_id == snap.team_id) == own and p.on_first_team == on_first]
-        if not own:  # 내줄 여유가 있어 보이는 구단의 선수를 먼저 본다
-            found.sort(key=lambda t: (not (t.peers >= 2 if on_first else t.blocked), -t.gap, t.player.id))
-        else:
-            found.sort(key=lambda t: (-t.gap, t.player.id))
-        return tuple(found[:rules.max_targets])
+        def gap(p: Player) -> float:
+            return better(base.first, scores[p.id], scores[base.id])
 
-    return pick(True, False), pick(False, True), pick(False, False)
+        proven = [p for p in self._by_role.get(name, ())
+                  if not p.injured and enough(season_line(p), rules.min_pa, rules.min_ip)]
+        good = [p for p in proven if gap(p) >= min_gap(p, rules)]
+
+        def target(p: Player) -> Target:
+            first_team = [q for q in proven if q.on_first_team and q.club_id == p.club_id]
+            blocked = not p.on_first_team and any(better(q.first, scores[q.id], scores[p.id]) > 0 for q in first_team)
+            return Target(p, gap(p), sum(q in good for q in first_team), blocked)
+
+        def pick(own: bool, on_first: bool) -> tuple[Target, ...]:
+            found = [target(p) for p in good if (p.club_id == self._team) == own and p.on_first_team == on_first]
+            if not own:  # 내줄 여유가 있어 보이는 구단의 선수를 먼저 본다
+                found.sort(key=lambda t: (not (t.peers >= 2 if on_first else t.blocked), -t.gap, t.player.id))
+            else:
+                found.sort(key=lambda t: (-t.gap, t.player.id))
+            return tuple(found[:rules.max_targets])
+
+        return pick(True, False), pick(False, True), pick(False, False)
 
 
 def diagnose(snap: Snapshot, recent: LeagueRecent | None, rules: Rules) -> Diagnosis:
     everyone = snap.players + snap.rivals
     season = _standings(snap, {p.id: p.first for p in everyone if p.first}, rules)
     now = _standings(snap, recent.lines, rules) if recent else {}
-    scores = {p.id: s for p in everyone if (s := score(p, snap, rules)) is not None}
+    market = Market(snap, rules)
     weaknesses, strengths, others = [], [], []
     for name in ROLES:
         r, s = now.get(name), season.get(name)
         found = kind(r and r.rank, s and s.rank, r.clubs if r else 0, s.clubs if s else 0, rules)
         if found:
-            targets = _targets(snap, name, scores, rules)
-            own_farm, rival_first, rival_farm = targets or ((), (), ())
+            regulars = market.regulars(name)
+            own_farm, rival_first, rival_farm = market.targets(name, regulars[0]) if regulars else ((), (), ())
             if found == SLUMP:  # 트레이드까지 서두를 근거가 약하다
                 rival_first = rival_farm = ()
             weaknesses.append(Weakness(name, found, r, s, own_farm, rival_first, rival_farm,
-                                       targets is not None))
+                                       bool(regulars)))
         elif r and r.rank <= _share(rules.strong_clubs, r.clubs):
             strengths.append(Ranked(name, r, s))
         elif r or s:

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from ..config import Rules
-from ..diagnose import CLUBS, SLUMP, Diagnosis, Ranked, Standing, Target, Weakness
+from ..diagnose import CLUBS, SLUMP, Diagnosis, Market, Ranked, Standing, Target, Weakness
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, role, season_line, trend
 from ..store import Recent
@@ -63,6 +63,17 @@ class View:
 
 
 @dataclass(frozen=True)
+class OurPlayer:
+    """그 포지션의 우리 1군 선수."""
+    id: int
+    name: str
+    regular: bool
+    injured: bool
+    amount: str
+    season: str
+
+
+@dataclass(frozen=True)
 class PositionRow:
     role: str
     tag: str  # 약점 종류, 강점 또는 빈칸
@@ -72,6 +83,10 @@ class PositionRow:
     summary: str
     groups: tuple[tuple[str, tuple[PlayerLine, ...]], ...]  # (묶음 이름, 보강 후보)
     none: str  # 후보가 없는 이유
+    code: str = ""  # 영문 포지션
+    regular: str = ""  # 주전 이름. 투수는 인원수
+    players: tuple[OurPlayer, ...] = ()
+    base: int | None = None  # 후보와 비교하는 선수
 
 
 @dataclass(frozen=True)
@@ -184,8 +199,10 @@ def _rank(s: Standing | None) -> str:
     return f"{s.rank}위" if s.clubs >= CLUBS else f"{s.rank}/{s.clubs}위"
 
 
-def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis) -> DiagnosisView:
-    clubs = dict(snap.clubs)
+def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules(),
+                    bases: dict[str, int] | None = None) -> DiagnosisView:
+    """bases: 사용자가 고른 {포지션: 비교 기준 선수 ID}. 고르지 않은 약점은 주전과 비교한다."""
+    clubs, market = dict(snap.clubs), Market(snap, rules)
 
     def candidate(t: Target) -> PlayerLine:
         p, own, note = t.player, t.player.club_id == snap.team_id, ""
@@ -198,19 +215,35 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis) -> DiagnosisView:
                           _amount(line) + _unit(line), _rate(line), note=note,
                           club="" if own else clubs.get(p.club_id, "?"))
 
-    def row(x: Weakness | Ranked, tag: str, groups=(), none="약점이 아니라서 보강 후보를 찾지 않았습니다") -> PositionRow:
+    def row(x: Weakness | Ranked, tag: str) -> PositionRow:
+        ours = market.regulars(x.role)
+        pitchers = x.role in ("SP", "RP")
+        chosen = next((p for p in ours if p.id == (bases or {}).get(x.role)), None)
+        base, groups = chosen, []
+        if chosen:
+            groups = list(zip(("우리 2군", "상대 1군", "상대 2군"), market.targets(x.role, chosen)))
+            none = f"{chosen.name}보다 뚜렷하게 나은 선수가 없습니다"
+        elif isinstance(x, Weakness):
+            base = ours[0] if ours else None
+            groups = [("우리 2군", x.own_farm)]
+            if x.kind != SLUMP:
+                groups += [("상대 1군", x.rival_first), ("상대 2군", x.rival_farm)]
+            none = "기준을 넘는 선수가 없습니다" if x.has_regular else "비교할 우리 1군 선수가 없습니다"
+        else:
+            none = "약점이 아니라서 보강 후보를 찾지 않았습니다."
+            if ours:
+                none += " 위의 선수를 누르면 그 선수보다 나은 후보를 찾습니다."
         main = x.recent if diagnosis.days else x.season
-        return PositionRow(POSITION_NAMES[x.role], tag, _rank(main), _rank(x.season) if diagnosis.days else "",
-                           (main.clubs + 1 - main.rank) / main.clubs if main else 0, _summary(x.recent, x.season),
-                           tuple((name, tuple(candidate(t) for t in found)) for name, found in groups), none)
+        return PositionRow(
+            POSITION_NAMES[x.role], tag, _rank(main), _rank(x.season) if diagnosis.days else "",
+            (main.clubs + 1 - main.rank) / main.clubs if main else 0, _summary(x.recent, x.season),
+            tuple((name, tuple(candidate(t) for t in found)) for name, found in groups), none, x.role,
+            (f"{len(ours)}명" if pitchers else ours[0].name) if ours else NONE,
+            tuple(OurPlayer(p.id, p.name, p is ours[0] and not pitchers, p.injured,
+                            _amount(p.first) + _unit(p.first), _rate(p.first)) for p in ours),
+            base.id if base else None)
 
-    rows = []
-    for w in diagnosis.weaknesses:
-        groups = [("우리 2군", w.own_farm)]
-        if w.kind != SLUMP:
-            groups += [("상대 1군", w.rival_first), ("상대 2군", w.rival_farm)]
-        rows.append(row(w, w.kind, groups,
-                        "기준을 넘는 선수가 없습니다" if w.has_regular else "비교할 우리 1군 선수가 없습니다"))
+    rows = [row(w, w.kind) for w in diagnosis.weaknesses]
     rows += [row(o, "") for o in diagnosis.others]
     rows += [row(s, "강점") for s in reversed(diagnosis.strengths)]
     if not snap.rivals_ok:

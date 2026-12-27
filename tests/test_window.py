@@ -253,3 +253,83 @@ def test_bad_or_offscreen_place_is_ignored(qapp, tmp_path):
         restore(file, w)
         assert w.placed is False
     restore(tmp_path / "none.json", OverlayWindow())
+
+
+def with_squad():
+    from dataclasses import replace
+    from test_diagnosis_view import squad
+    main, sub, snap = squad()
+    return replace(diagnosed(), snap=snap)
+
+
+def test_clicking_our_player_changes_base_and_again_resets(qapp):
+    w = OverlayWindow()
+    w.show_result(with_squad())
+    w.choose_tab("팀 진단")
+    assert "주전이" in list_text(w)
+    text = detail_text(w)
+    assert "주전" in text and "부상" in text and "상대이" not in text
+    QTest.mouseClick(w.base_rows()[1], Qt.MouseButton.LeftButton)
+    assert "상대이" in detail_text(w)
+    w.show_result(with_squad_like(w))  # 새로 읽어도 고른 기준이 남는다
+    assert "상대이" in detail_text(w)
+    QTest.mouseClick(w.base_rows()[1], Qt.MouseButton.LeftButton)
+    assert "상대이" not in detail_text(w)
+
+
+def with_squad_like(w):
+    from dataclasses import replace
+    return replace(w._result)
+
+
+def edge(w, x, y):
+    from PySide6.QtCore import QPoint
+    found = w.childAt(QPoint(x, y))
+    assert type(found).__name__ == "Edge", (x, y, found)
+    return found
+
+
+def test_every_edge_resizes(qapp):
+    from PySide6.QtCore import QPoint, QRect
+    w = OverlayWindow()
+    w.show()
+    for at, by, expected in (
+            ((899, 300), (50, 9), (100, 100, 950, 600)), ((450, 599), (9, 40), (100, 100, 900, 640)),
+            ((0, 300), (-30, 9), (70, 100, 930, 600)), ((450, 0), (9, -20), (100, 80, 900, 620)),
+            ((899, 599), (20, 30), (100, 100, 920, 630)), ((1, 1), (-20, -30), (80, 70, 920, 630))):
+        w.placed = False
+        w.setGeometry(100, 100, 900, 600)
+        grip = edge(w, *at)
+        start = grip.mapFrom(w, QPoint(*at))
+        QTest.mousePress(grip, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(grip, start + QPoint(*by))
+        QTest.mouseRelease(grip, Qt.MouseButton.LeftButton)
+        assert w.geometry() == QRect(*expected)
+        assert w.placed is (expected[:2] != (100, 100))
+
+
+def test_resize_from_left_stops_at_minimum_without_pushing_window(qapp):
+    from PySide6.QtCore import QPoint
+    w = OverlayWindow()
+    w.show()
+    w.setGeometry(100, 100, 900, 600)
+    grip = edge(w, 0, 300)
+    QTest.mousePress(grip, Qt.MouseButton.LeftButton, pos=QPoint(0, 100))
+    QTest.mouseMove(grip, QPoint(700, 100))
+    assert w.width() == w.minimumWidth() and w.geometry().right() == 999
+
+
+def test_content_fits_at_smallest_size(qapp):
+    from dataclasses import replace
+    w = OverlayWindow()
+    r = with_squad()
+    long = replace(r.snap.players[1], name="로드리게스 데이비슨", injured=True)
+    w.resize(w.minimumSize())
+    w.show()
+    for result, tab in ((replace(r, snap=replace(r.snap, players=(r.snap.players[0], long))), "팀 진단"),
+                        (two_swaps(), "엔트리 점검")):
+        w.show_result(result)
+        w.choose_tab(tab)
+        qapp.processEvents()
+        for area in (w.list_area, w.detail_area):
+            assert area.widget().minimumSizeHint().width() <= area.viewport().width(), tab

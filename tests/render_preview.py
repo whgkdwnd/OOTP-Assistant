@@ -36,8 +36,16 @@ def mid_season():
     slump, watch = down("CF", 200, .850, name="김호령"), up("RF", 12, 1.200, name="김지용")
     players = [a, b, c, d, pitcher("황동하", 32, 7.2, 7, 7), pitcher("홍민규", 44 + 2 / 3, 2.1, 8, 8, False),
                pitcher("곽도규", 6 + 1 / 3, 12.79, 6, 0), pitcher("손우석", 6, 0, 5, 0, False), slump, watch]
+    for name, pos, pa, ops, hurt in (("김선빈", "2B", 180, .610, False), ("윤도현", "2B", 60, .540, True),
+                                     ("김태군", "C", 150, .700, False), ("나성범", "RF", 210, .880, False),
+                                     ("최형우", "DH", 220, .850, False), ("김도영", "3B", 230, 1.010, False)):
+        players.append(player(pos, batting(pa, ops), name=name, injured=hurt))
+    players = [replace(p, club_id=1) for p in players]
     lines = {a: batting(40, .41), b: batting(44, 1.2), c: batting(0, None), d: batting(50, 1.1), slump: batting(40, .5)}
-    return result(players, {p.id: Recent(line, 14) for p, line in lines.items()}, {d.id: 12}, diagnosis=diagnosis())
+    found = diagnosis()
+    made = result(players, {p.id: Recent(line, 14) for p, line in lines.items()}, {d.id: 12}, diagnosis=found)
+    rivals = tuple(t.player for w in found.weaknesses for t in w.rival_first + w.rival_farm)
+    return replace(made, snap=replace(made.snap, rivals=rivals))
 
 
 def diagnosis():
@@ -74,11 +82,13 @@ def main(folder: Path) -> None:
         print(app.platformName(), info.family(), info.styleName(), info.weight(), widths, app.devicePixelRatio())
         assert info.family().startswith("Pretendard") and widths[0] == widths[1], "글꼴이 적용되지 않음"
     for name, shown, tab in (("entry", mid_season(), None), ("diagnosis", mid_season(), DIAGNOSIS),
-                             ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
+                             ("base", mid_season(), DIAGNOSIS), ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
         window = OverlayWindow()
         window.show_result(shown)
         if tab:
             window.choose_tab(tab)
+        if name == "base":
+            window._choose_base("2B", next(p.id for p in shown.snap.players if p.name.startswith("로드리게스")))
         window.show()
         app.processEvents()
         window.grab().save(str(folder / f"{name}.png"))

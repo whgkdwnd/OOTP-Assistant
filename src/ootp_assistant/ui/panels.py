@@ -1,11 +1,13 @@
 """왼쪽 목록의 줄과 오른쪽 상세 화면."""
+from collections.abc import Callable
+
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLayout, QVBoxLayout, QWidget
 
 from ..diagnose import REAL, SEASON, SLUMP
 from .style import (BODY, FAINT, GRAY, GREEN, LARGE, MUTED, RED, SMALL, TEXT, TRACK, YELLOW, label)
-from .view import PlayerLine, PositionRow, SwapCard
+from .view import OurPlayer, PlayerLine, PositionRow, SwapCard
 
 TRADE_NOTE = "상대 선수는 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
 ADJUST_NOTE = "보정 성적은 기록이 적으면 리그 평균에 가깝게, 2군 기록은 낮춰서 본 값입니다."
@@ -53,7 +55,7 @@ class Bar(QWidget):
     def __init__(self, fill: float, color: str):
         super().__init__()
         self._fill, self._color = fill, color
-        self.setFixedSize(QSize(104, 8))
+        self.setFixedSize(QSize(88, 8))
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -99,17 +101,18 @@ def player_line(p: PlayerLine) -> QHBoxLayout:
 
 def position_header(collecting: bool, days: int) -> QHBoxLayout:
     return line(label("포지션", SMALL, color=FAINT, width=44),
-                label("시즌 순위" if collecting else f"최근 {days}일 순위", SMALL, color=FAINT, width=156),
-                label("" if collecting else "시즌", SMALL, color=FAINT, width=44, right=True), None,
-                spacing=12, margins=(12, 0, 12, 0))
+                label("시즌 순위" if collecting else f"최근 {days}일 순위", SMALL, color=FAINT, width=132),
+                label("" if collecting else "시즌", SMALL, color=FAINT, width=44, right=True),
+                label("주전", SMALL, color=FAINT), None, spacing=8, margins=(12, 0, 12, 0))
 
 
 def position_row(row: PositionRow) -> ListRow:
     color = TAG_COLORS.get(row.tag, GRAY)
-    rank = line(Bar(row.fill, color), label(row.rank, width=44, right=True))
+    rank = line(Bar(row.fill, color), label(row.rank, width=36, right=True))
     return ListRow(line(label(row.role, strong=True, width=44), rank,
-                        label(row.season_rank, color=MUTED, width=44, right=True), None,
-                        label(row.tag, SMALL, strong=True, color=color), spacing=12, margins=(12, 0, 12, 0)), 36)
+                        label(row.season_rank, color=MUTED, width=44, right=True),
+                        label(row.regular, color=MUTED, width=72), None,
+                        label(row.tag, SMALL, strong=True, color=color), spacing=8, margins=(12, 0, 12, 0)), 36)
 
 
 def swap_detail(card: SwapCard, days: int, column: QVBoxLayout) -> None:
@@ -146,12 +149,33 @@ def swap_detail(card: SwapCard, days: int, column: QVBoxLayout) -> None:
     column.addWidget(label(ADJUST_NOTE, SMALL, color=FAINT, wrap=True))
 
 
-def position_detail(row: PositionRow, column: QVBoxLayout) -> None:
+def our_player_row(p: OurPlayer, selected: bool) -> ListRow:
+    tags = [label(text, SMALL, strong=True, color=color)
+            for on, text, color in ((p.regular, "주전", YELLOW), (p.injured, "부상", RED)) if on]
+    row = ListRow(line(label(p.name, width=(116, 84, 60)[len(tags)]), *tags, None,
+                       label(p.amount, SMALL, color=FAINT), label(p.season, strong=True, width=44, right=True),
+                       spacing=4, margins=(8, 0, 8, 0)), 28)
+    row.select(selected)
+    return row
+
+
+def position_detail(row: PositionRow, choose: Callable[[int], None], column: QVBoxLayout) -> None:
+    """choose: 비교 기준 선수를 눌렀을 때 부른다."""
     column.addLayout(line(label(row.role, strong=True, color=YELLOW),
                           label(row.tag, SMALL, strong=True, color=TAG_COLORS.get(row.tag, GRAY)), None))
     column.addSpacing(4)
     column.addWidget(label(row.summary, SMALL, color=MUTED, wrap=True))
     column.addSpacing(16)
+    if row.players:
+        column.addLayout(line(label("우리 1군", SMALL, strong=True, color=MUTED),
+                              label("누르면 비교 기준이 됩니다", SMALL, color=FAINT), None))
+        column.addSpacing(4)
+        for p in row.players:
+            ours = our_player_row(p, p.id == row.base)
+            ours.setObjectName("base")
+            ours.clicked.connect(lambda id=p.id: choose(id))
+            column.addWidget(ours)
+        column.addSpacing(16)
     if not row.groups:
         column.addWidget(label(row.none, SMALL, color=MUTED, wrap=True))
     for name, players in row.groups:

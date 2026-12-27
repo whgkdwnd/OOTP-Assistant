@@ -17,9 +17,10 @@ OverlayWindow {{ background: {BACKGROUND}; border: 1px solid #3a4454; }}
 QWidget {{ color: {TEXT}; }}
 QScrollArea, #body {{ background: transparent; border: none; }}
 #panel {{ background: {PANEL}; border-radius: 8px; }}
-#row {{ border-radius: 6px; }}
-#row[selected="true"] {{ background: {SELECTED}; }}
+#row, #base {{ border-radius: 6px; }}
+#row[selected="true"], #base[selected="true"] {{ background: {SELECTED}; }}
 #row[selected="false"]:hover {{ background: {PANEL}; }}
+#base[selected="false"]:hover {{ background: {TRACK}; }}
 QPushButton {{ background: {PANEL}; color: {MUTED}; border: none; border-radius: 6px; padding: 0 14px; }}
 #filter {{ padding: 0 8px; }}
 #action {{ background: {ACCENT}; color: {TEXT}; }}

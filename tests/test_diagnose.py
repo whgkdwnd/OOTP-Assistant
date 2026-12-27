@@ -5,7 +5,7 @@ import pytest
 
 from builders import AVERAGE, batting, player
 from ootp_assistant.config import Rules
-from ootp_assistant.diagnose import diagnose, kind
+from ootp_assistant.diagnose import Market, diagnose, kind
 from ootp_assistant.models import BattingLine, LeagueTotals, PitchingLine, Snapshot
 from ootp_assistant.store import LeagueRecent
 
@@ -221,3 +221,20 @@ def test_middle_positions_are_listed_worst_first():
     d = diagnose(snap(*team), None, RULES)
     assert [w.role for w in d.weaknesses] == ["2B"]
     assert [(o.role, o.recent, o.season.rank) for o in d.others] == [("C", None, 7), ("1B", None, 5)]
+
+
+def test_market_lists_our_first_team_by_playing_time():
+    team = regulars(mine=60)
+    backup = replace(player("2B", hits(30, 5), injured=True), club_id=ME)
+    market = Market(snap(*team, backup, farmhand(ME, 1.1), replace(player("2B", None), club_id=ME)), RULES)
+    assert [p.id for p in market.regulars("2B")] == [team[0].id, backup.id]
+    assert market.regulars("SS") == ()
+
+
+def test_market_targets_depend_on_base_player():
+    team = regulars(mine=90, others=[65] * 9)  # 주전은 OPS .900
+    weak = replace(player("2B", bat(150, .400)), club_id=ME)
+    middle = replace(player("2B", bat(200, .900)), club_id=4)
+    market = Market(snap(*team, weak, middle), RULES)
+    assert market.targets("2B", team[0])[1] == ()
+    assert [t.player.id for t in market.targets("2B", weak)[1]][0] == middle.id

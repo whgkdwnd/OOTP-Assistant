@@ -1,7 +1,7 @@
 """게임 위에 뜨는 창. 왼쪽 목록에서 고르면 오른쪽에 근거를 보여준다."""
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QPushButton, QScrollArea, QSizeGrip,
                                QVBoxLayout, QWidget)
 
@@ -39,8 +39,53 @@ def _column(area: QScrollArea) -> QVBoxLayout:
     column = QVBoxLayout(body)
     column.setContentsMargins(0, 0, 0, 0)
     column.setSpacing(0)
+    old = area.takeWidget()
+    if old:
+        old.hide()
+        old.deleteLater()  # 안쪽 줄을 누른 처리 중일 수 있어 바로 지우지 않는다
     area.setWidget(body)
     return column
+
+
+class Edge(QWidget):
+    """창 가장자리. 끌면 그쪽으로 크기를 바꾼다. x와 y는 -1(왼쪽, 위), 0, 1(오른쪽, 아래)."""
+
+    def __init__(self, window: QWidget, x: int, y: int):
+        super().__init__(window)
+        self._x, self._y, self._start = x, y, None
+        self.setCursor(Qt.CursorShape.SizeVerCursor if not x else Qt.CursorShape.SizeHorCursor if not y
+                       else Qt.CursorShape.SizeFDiagCursor if x == y else Qt.CursorShape.SizeBDiagCursor)
+
+    def place(self) -> None:
+        w, h, side, corner = self.window().width(), self.window().height(), 6, 16
+
+        def span(at: int, full: int, other: int) -> tuple[int, int]:
+            size = corner if at and other else side
+            return (corner, full - 2 * corner) if not at else (0 if at < 0 else full - size, size)
+
+        (left, width), (top, height) = span(self._x, w, self._y), span(self._y, h, self._x)
+        self.setGeometry(left, top, width, height)
+        self.raise_()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._start = event.globalPosition().toPoint(), self.window().geometry()
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self._start:
+            return
+        window, (at, old) = self.window(), self._start
+        by = event.globalPosition().toPoint() - at
+        width = max(window.minimumWidth(), old.width() + self._x * by.x())
+        height = max(window.minimumHeight(), old.height() + self._y * by.y())
+        left = old.right() + 1 - width if self._x < 0 else old.x()
+        top = old.bottom() + 1 - height if self._y < 0 else old.y()
+        window.setGeometry(QRect(left, top, width, height))
+        if (left, top) != (old.x(), old.y()):
+            window.placed = True
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._start = None
 
 
 class OverlayWindow(QWidget):
@@ -54,13 +99,15 @@ class OverlayWindow(QWidget):
         self._rules, self._result, self._group, self._tab = rules, None, "전체", ENTRY
         self._items: list[tuple[object, ListRow, Callable[[QVBoxLayout], None]]] = []  # (구분값, 줄, 상세 그리기)
         self._picked: dict[str, object] = {}  # 탭마다 고른 항목
+        self._bases: dict[str, int] = {}  # 팀 진단에서 고른 {포지션: 비교 기준 선수 ID}
         self._swap_count = 0
         self._grab = None
+        self._edges: list[Edge] = []
         self.placed = False  # 사용자가 창을 옮겼다
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet(SHEET)
-        self.setMinimumSize(720, 440)
-        self.resize(760, 580)
+        self.setMinimumSize(760, 440)
+        self.resize(820, 660)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 12)
         layout.setSpacing(0)
@@ -137,6 +184,7 @@ class OverlayWindow(QWidget):
         self.change_button.hide()
         layout.addLayout(line(self.info, None, self.status, self.change_button,
                               label(f"{hotkey} 닫기", SMALL, color=FAINT), QSizeGrip(self)))
+        self._edges = [Edge(self, x, y) for x in (-1, 0, 1) for y in (-1, 0, 1) if x or y]
         self._render()
 
     # --- 열고 닫기, 옮기기 ---
@@ -155,6 +203,11 @@ class OverlayWindow(QWidget):
             self.toggle()
         else:
             super().keyPressEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        for edge in self._edges:
+            edge.place()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() < HEADER_HEIGHT:
@@ -205,6 +258,9 @@ class OverlayWindow(QWidget):
     def rows(self) -> list[ListRow]:
         return [row for _, row, _ in self._items]
 
+    def base_rows(self) -> list[ListRow]:
+        return self.detail_area.widget().findChildren(ListRow)
+
     def suggest_name(self, name: str) -> None:
         self.name_edit.setText(name)
 
@@ -239,6 +295,14 @@ class OverlayWindow(QWidget):
     def _pick(self, key: object) -> None:
         self._picked[self._tab] = key
         self._show_detail(key)
+
+    def _choose_base(self, role: str, player: int) -> None:
+        """비교 기준 선수를 바꾼다. 같은 선수를 다시 누르면 원래대로 돌아간다."""
+        if self._bases.get(role) == player:
+            del self._bases[role]
+        else:
+            self._bases[role] = player
+        self._render()
 
     def _show_detail(self, picked: object) -> None:
         column = _column(self.detail_area)
@@ -283,7 +347,7 @@ class OverlayWindow(QWidget):
                     column.addLayout(player_line(p))
 
     def _add_diagnosis(self, column: QVBoxLayout, r: Result) -> None:
-        view = build_diagnosis(r.snap, r.diagnosis)
+        view = build_diagnosis(r.snap, r.diagnosis, self._rules, self._bases)
         self.info.setText(f"최근 {view.days}일 기준" if view.days else "최근 기록 수집 중 · 시즌 순위로 표시")
         if view.empty:
             column.addWidget(label(view.empty, SMALL, color=MUTED, wrap=True))
@@ -291,4 +355,4 @@ class OverlayWindow(QWidget):
         column.addLayout(position_header(not view.days, view.days))
         column.addSpacing(4)
         for row in view.rows:
-            self._add(column, row.role, position_row(row), lambda to, x=row: position_detail(x, to))
+            self._add(column, row.role, position_row(row), lambda to, x=row: position_detail(x, lambda id: self._choose_base(x.code, id), to))
