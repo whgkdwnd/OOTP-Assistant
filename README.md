@@ -5,7 +5,7 @@ CSV Export는 필요 없습니다. 게임 메모리를 읽기만 하며, 게임�
 
 ## 사용법
 
-1. 저장소의 **Actions → windows** 최신 실행에서 `OOTP-Assistant`를 받아 압축을 풉니다. (GitHub 로그인 필요)
+1. 저장소의 **Actions → windows**에서 `main` 브랜치의 최신 성공 실행을 열고 `OOTP-Assistant`를 받아 압축을 풉니다. (GitHub 로그인 필요)
 2. `OOTP-Assistant.exe`를 실행합니다. 시계 옆 트레이에 아이콘이 생깁니다.
 3. OOTP27에서 KBO 세이브를 열고 F2를 누릅니다. F2나 ESC로 닫습니다.
 4. 왼쪽 목록에서 고르면 오른쪽에 근거가 나옵니다. 창은 위쪽을 끌어 옮기고 가장자리나 모서리를 끌어 크기를 바꾸며, 그 자리를 기억합니다.
