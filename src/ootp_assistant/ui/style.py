@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QLabel
 SMALL, BODY, LARGE = 12, 14, 20
 LINE_HEIGHT = {SMALL: 16, BODY: 20, LARGE: 28}
 TEXT, MUTED, FAINT = "#e8ecf2", "#9aa7b8", "#8592a5"
+BLUE, ORANGE = "#5aa9ff", "#ffb454"  # 두 선수를 비교할 때
 YELLOW, GREEN, RED, GRAY = "#ffd166", "#7ddc9a", "#ff8f8f", "#6f7d90"
 BACKGROUND, PANEL, SELECTED, TRACK, ACCENT = "#14181f", "#1e2530", "#2a3a52", "#2a323f", "#3d6fb6"
 
@@ -26,7 +27,7 @@ QPushButton {{ background: {PANEL}; color: {MUTED}; border: none; border-radius:
 #action {{ background: {ACCENT}; color: {TEXT}; }}
 #remove {{ background: transparent; padding: 0; }}
 #remove:hover {{ color: {RED}; }}
-#add, #undo {{ background: {TRACK}; }}
+#add, #undo, #back {{ background: {TRACK}; }}
 #plain {{ background: transparent; padding: 0 4px; }}
 QPushButton:hover {{ background: {SELECTED}; color: {TEXT}; }}
 QPushButton:checked {{ background: {ACCENT}; color: {TEXT}; }}

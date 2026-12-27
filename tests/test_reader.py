@@ -150,3 +150,56 @@ def test_broken_rivals_only_turn_off_diagnosis(game, break_it):
 def test_good_rivals_are_marked_ok(game):
     add_doosan(game)
     assert read_snapshot(*game.build()).rivals_ok is True
+
+
+def poke(game, mem, base, player_id, offset, data):
+    from fake_game import BASE
+    from ootp_assistant.game import layout as L
+    from ootp_assistant.game.reader import database
+    at = next(a for a in mem.vector(database(mem, base) + L.DB_PLAYERS, 1000) if mem.number(a + L.PLAYER_ID, "I") == player_id)
+    game._m[at + offset - BASE:at + offset - BASE + len(data)] = data
+    return at
+
+
+def test_reads_hands_splits_and_starts(game):
+    import struct
+    from ootp_assistant.game import layout as L
+    game.add_player(5, 1, 7, "오", "소리오", active=1, stats=[
+        bat(2026, 1, 221, pa=75, ab=70, h=20), bat(2026, 1, 221, split=3, pa=61, ab=57, h=17),
+        bat(2026, 1, 221, split=2, pa=14, ab=13, h=3), bat(2026, 9, 999, split=2, pa=50, ab=50, h=50)])
+    mem, base = game.build()
+    at = poke(game, mem, base, 5, L.PLAYER_BATS, bytes([2, 1]))
+    rows = []
+    for league, position, starts in ((221, 4, 7), (221, 7, 10), (999, 5, 1), (221, 9, 0)):
+        row = game._alloc(0x80)
+        game._put(row + L.STAT_YEAR, "h", 2026)
+        game._put(row + L.FIELD_LEAGUE, "I", league)
+        game._put(row + L.FIELD_TEAM, "I", 1)
+        game._put(row + L.FIELD_POSITION, "B", position)
+        game._put(row + L.FIELD_STARTS, "H", starts)
+        rows.append(row)
+    game._vector(at + L.PLAYER_FIELDING, rows)
+    p = next(p for p in read_snapshot(mem, base).players if p.id == 5)
+    assert (p.bats, p.first.pa, p.vs_left.pa, p.vs_right.pa) == ("L", 75, 14, 61)
+    assert dict(p.starts) == {4: 7, 7: 10}
+
+
+def test_reads_scouted_tools(game):
+    from ootp_assistant.game import layout as L
+    from ootp_assistant.game.reader import database
+    game.add_player(5, 1, 7, "오", "소리오", active=1)
+    mem, base = game.build()
+    team = next(t for t in mem.vector(database(mem, base) + L.DB_TEAMS, 100) if mem.number(t + L.TEAM_ID, "I") == 1)
+    head, root, report = game._alloc(0x40), game._alloc(0x40), game._alloc(0xD0)
+    game._put(head, "QQQBBxxxxxxIxxxxQ", root, root, root, 1, 1, 0, 0)
+    game._put(root, "QQQBBxxxxxxIxxxxQ", head, head, head, 1, 0, 5, report)
+    game._put(team + L.TEAM_SCOUT_REPORTS, "Q", head)
+    game._put(report + L.REPORT_PLAYER, "I", 5)
+    game._put(report + L.REPORT_BATTING, "6H", 402, 370, 354, 268, 379, 420)
+    game._put(report + L.REPORT_RUNNING, "4B", 58, 150, 36, 139)
+    game._put(report + L.REPORT_FIELDING, "10B", 90, 100, 93, 110, 121, 117, 104, 1, 3, 5)
+    s = read_snapshot(mem, base)
+    t = next(p for p in s.players if p.id == 5).tools
+    assert (t.contact, t.power, t.speed) == (402, 370, 58)
+    assert (t.infield, t.infield_arm, t.outfield, t.outfield_arm, t.catcher, t.catcher_arm) == (100, 93, 119, 104, 4, 1)
+    assert next(p for p in s.players if p.id != 5).tools is None

@@ -4,25 +4,10 @@ import struct
 from ..models import Player
 from . import layout as L
 from .memory import Memory
-from .reader import MAX_PLAYERS, MAX_STATS, MAX_TEAMS, database, read_snapshot
+from .reader import MAX_PLAYERS, MAX_STATS, MAX_TEAMS, database, read_snapshot, scout_report
 
 HANDS = {1: "우", 2: "좌", 3: "양"}
 NONE = "–"
-
-
-def _report(mem: Memory, head: int, player: int) -> bytes | None:
-    """std::map에서 선수의 스카우트 보고서를 찾는다."""
-    node = mem.number(head + 8, "Q")  # 머리 노드의 부모가 뿌리다
-    for _ in range(64):  # 구조가 다르면 끝없이 돌지 않게 한다
-        raw = mem.read(node, 0x30)
-        if not raw or raw[0x19]:
-            return None
-        key, value = struct.unpack_from("<I", raw, 0x20)[0], struct.unpack_from("<Q", raw, 0x28)[0]
-        if key == player:
-            report = mem.read(value, L.REPORT_BYTES)
-            return report if report and struct.unpack_from("<I", report, L.REPORT_PLAYER)[0] == player else None
-        node = struct.unpack_from("<Q", raw, 0 if player < key else 0x10)[0]
-    return None
 
 
 def _hand(value: int) -> str:
@@ -63,12 +48,13 @@ def _fielding(mem: Memory, player: bytes, year: int) -> str:
 def _describe(mem: Memory, raw: bytes, name: str, report: bytes | None, year: int) -> str:
     position = raw[L.PLAYER_POSITION]
     hands = f"{name} | 포지션 {position} | 타석 {_hand(raw[L.PLAYER_BATS])} | 던지는 손 {_hand(raw[L.PLAYER_BATS + 1])}"
-    if position == 1:
-        return hands
 
     def values(at: int, count: int, fmt: str = "B") -> str:
         return "/".join(map(str, struct.unpack_from(f"<{count}{fmt}", report, at))) if report else NONE
 
+    if position == 1:
+        return (f"{hands} | 투구 {values(L.REPORT_PITCHING, 4, 'H')} | 스태미나 {values(L.REPORT_STAMINA, 1)}"
+                f" | 구속 {values(L.REPORT_STAMINA + 1, 1)}")
     return (f"{hands} | 타격 {values(L.REPORT_BATTING, 6, 'H')} | 주루 {values(L.REPORT_RUNNING, 4)}"
             f" | 수비 {values(L.REPORT_FIELDING, 10)} | 포지션별 {values(L.REPORT_BY_POSITION + 2, 9)}"
             f" | {_batting(mem, raw, year)} | 수비 출장(경기/선발) {_fielding(mem, raw, year)}")
@@ -89,13 +75,14 @@ def probe_text(mem: Memory, base: int) -> str:
         for p in players:
             raw = mem.read(where.get(p.id, 0), L.PLAYER_FIELDING + 16)
             if raw:
-                out.append(_describe(mem, raw, p.name, _report(mem, head, p.id), year))
+                out.append(_describe(mem, raw, p.name, scout_report(mem, head, p.id), year))
         return out
 
-    scouted = sum(_report(mem, head, p.id) is not None for p in rivals)
+    scouted = sum(scout_report(mem, head, p.id) is not None for p in rivals)
     return "\n".join([
         f"OOTP Assistant 읽기 확인 · {snap.team_name} · {snap.date}",
         "타격: 컨택/파워/갭/선구안/삼진 회피/BABIP, 주루: 스피드/도루 능력/도루 시도/주루",
+        "투구: 구위/제구/피홈런 억제/BABIP 억제",
         "수비: 내야 범위·실책·어깨·병살, 외야 범위·실책·어깨, 포수 어깨·블로킹·프레이밍",
         "", "[타자]", *describe([p for p in ours if p.position != 1]),
         "", "[투수]", *describe([p for p in ours if p.position == 1]),

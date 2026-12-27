@@ -4,7 +4,7 @@ import pytest
 
 from builders import batting, down, pitching, player, snapshot, up
 from ootp_assistant.diagnose import Diagnosis, Ranked, Standing, Target, Weakness
-from ootp_assistant.ui.view import build_diagnosis, search_players
+from ootp_assistant.ui.view import build_comparison, build_diagnosis, search_players
 
 SNAP = replace(snapshot(down("2B")), clubs=((1, "KIA"), (3, "두산"), (4, "LG")))
 
@@ -236,3 +236,26 @@ def test_added_player_is_base_when_nobody_plays_the_position():
 def test_missing_added_player_is_skipped():
     *_, snap = crowd()
     assert build_diagnosis(snap, DIAGNOSIS, added={"2B": (99999,)}).rows[0].added == ()
+
+
+def test_regular_is_who_starts_most_at_the_position():
+    main, sub, snap = squad()
+    other = replace(down("LF", 300, .800, name="오소리오"), club_id=1, starts=((4, 9), (7, 3)))
+    main, sub = replace(main, starts=((4, 7),)), replace(sub, starts=((4, 2),))
+    snap = replace(snap, players=(main, sub, other))
+    r = one(snap)
+    assert r.regular == "오소리오"
+    assert [(p.name, p.regular, p.amount) for p in r.players] == [
+        ("오소리오", True, "선발 9"), ("주전이", False, "선발 7"), ("백업이", False, "선발 2")]
+
+
+def test_tool_comparison_view():
+    from test_tools import tools
+    main, sub, snap = squad()
+    main, rival = replace(main, tools=tools(100, power=50)), replace(snap.rivals[0], tools=tools(100))
+    snap = replace(snap, players=(main,), rivals=(rival,))
+    c = build_comparison(snap, "2B", main.id, rival.id)
+    assert (c.a, c.b) == ("주전이", "상대이")
+    assert [(x.name, x.diff) for x in c.tools][1] == ("파워", "+50")
+    none = build_comparison(replace(snap, players=(replace(main, tools=None),)), "2B", main.id, rival.id)
+    assert none.tools == () and "스카우트 보고서" in none.empty

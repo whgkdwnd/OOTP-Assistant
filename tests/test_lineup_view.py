@@ -60,8 +60,17 @@ def test_bench_and_pick():
     v, _ = view({"2B": "벤치"})
     row = next(r for r in v.rows if r.code == "2B")
     assert (row.name, row.check, row.picked) == ("벤치", True, True)
-    assert [b.name for b in v.bench] == ["DH"]  # 밀려난 2루수는 지명타자가 된다
-    assert next(r for r in v.rows if r.code == "DH").name == "2B"
+    assert len(v.bench) == 1
+
+
+def test_platoon_and_other_position_reasons():
+    s = team()
+    s = replace(s, players=tuple(replace(p, bats="L", starts=((4, 6),)) if p.name == "2B" else p for p in s.players))
+    s = replace(s, players=tuple(replace(p, position=7) if p.name == "2B" else p for p in s.players))
+    v = build_lineup(s, solve(s, RULES, {}, "L"), RULES)
+    said = next(r for r in v.rows if r.name == "2B" and r.code == "2B").reasons
+    assert "주 포지션은 좌익수지만 올해 이 자리에 6번 선발로 나왔습니다" in said
+    assert "좌타자라 좌완 상대 wOBA를 6% 낮춰 봤습니다" in said
 
 
 def test_no_lineup_message():

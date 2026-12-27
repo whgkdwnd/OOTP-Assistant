@@ -2,11 +2,12 @@
 from dataclasses import dataclass
 
 from ..config import Rules
-from ..diagnose import CLUBS, SLUMP, Diagnosis, Market, Ranked, Standing, Target, Weakness
-from ..lineup import Lineup, rates, woba
+from ..diagnose import CLUBS, SLUMP, starts_at, Diagnosis, Market, Ranked, Standing, Target, Weakness
+from ..lineup import Lineup, platoon_factor, rates, woba
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, enough, role, season_line, trend
 from ..store import Recent
+from ..tools import compare
 
 GROUPS = {
     "전체": None, "선발": {"SP"}, "불펜": {"RP"}, "포수": {"C"},
@@ -52,6 +53,7 @@ class PlayerLine:
     recent: str = NONE
     note: str = ""
     club: str = ""  # 상대 구단 선수일 때만
+    id: int = 0
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,22 @@ class DiagnosisView:
     days: int
     rows: tuple[PositionRow, ...]  # 약점부터 강점 순
     empty: str
+
+
+@dataclass(frozen=True)
+class ToolRow:
+    name: str
+    a: int  # KBO 1군 타자 중 백분위
+    b: int
+    diff: str
+
+
+@dataclass(frozen=True)
+class Comparison:
+    a: str
+    b: str
+    tools: tuple[ToolRow, ...]
+    empty: str = ""
 
 
 @dataclass(frozen=True)
@@ -300,9 +318,9 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules()
         line = season_line(p)
         return PlayerLine(_position(p), p.name,
                           _amount(line) + _unit(line), _rate(line), note=note,
-                          club="" if own else clubs.get(p.club_id, "?"))
+                          club="" if own else clubs.get(p.club_id, "?"), id=p.id)
 
-    def compare(p: Player, base: Player | None) -> AddedPlayer:
+    def measure(p: Player, base: Player | None) -> AddedPlayer:
         line, gap = season_line(p), market.gap(base, p) if base else None
         if gap is None:
             note = "비교할 우리 1군 선수가 없습니다" if line and not base else "올해 기록이 없어 비교할 수 없습니다"
@@ -325,6 +343,7 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules()
         if not main_players and ours:
             chosen = chosen or ours[0]
         base, groups = chosen, []
+        started = any(starts_at(p, x.role) for p in ours)
         if chosen:
             groups = list(zip(("우리 2군", "상대 1군", "상대 2군"), market.targets(x.role, chosen)))
             none = f"{chosen.name}보다 뚜렷하게 나은 선수가 없습니다"
@@ -345,10 +364,11 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules()
             tuple((name, tuple(candidate(t) for t in found)) for name, found in groups), none, x.role,
             (f"{len(main_players)}명" if pitchers else main_players[0].name) if main_players else NONE,
             tuple(OurPlayer(p.id, p.name, p in main_players[:1] and not pitchers, p.injured,
-                            _amount(p.first) + _unit(p.first), _rate(p.first), p not in main_players)
+                            f"선발 {starts_at(p, x.role)}" if started else _amount(p.first) + _unit(p.first),
+                            _rate(p.first), p not in main_players)
                   for p in ours),
             base.id if base else None,
-            tuple(compare(p, base or (ours[0] if ours else None)) for p in extra if p not in ours))
+            tuple(measure(p, base or (ours[0] if ours else None)) for p in extra if p not in ours))
 
     rows = [row(w, w.kind) for w in diagnosis.weaknesses]
     rows += [row(o, "") for o in diagnosis.others]
@@ -377,8 +397,15 @@ def build_lineup(snap: Snapshot, lineup: Lineup | None, rules: Rules) -> LineupV
                 f"9명 중 출루율 {obp}위 · 장타율 {slg}위"]
         if s.close:
             said.append(f"{'·'.join(map(str, s.close))}번과 자리를 바꿔도 득점이 거의 같습니다")
+        started = starts_at(s.player, s.position)
         if s.check:
             said.append(f"주 포지션은 {_full_position(s.player)}입니다. 수비가 되는지 확인하세요")
+        elif s.position != "DH" and POSITION_NAMES[s.position] != _position(s.player):
+            said.append(f"주 포지션은 {_full_position(s.player)}지만 올해 이 자리에 {started}번 선발로 나왔습니다")
+        change = platoon_factor(s.player, lineup.against) - 1
+        if round(change * 100):
+            said.append(f"{'좌' if s.player.bats == 'L' else '우'}타자라 {'좌' if lineup.against == 'L' else '우'}완 상대 "
+                        f"wOBA를 {abs(change) * 100:.0f}% {'높여' if change > 0 else '낮춰'} 봤습니다")
         if not s.player.first or not enough(s.player.first, 50, 15):
             said.append("1군 기록이 적어 리그 평균에 가깝게 봤습니다")
         return tuple(said)
@@ -388,5 +415,18 @@ def build_lineup(snap: Snapshot, lineup: Lineup | None, rules: Rules) -> LineupV
                  for i, s in enumerate(lineup.spots))
     gain = max(0.0, lineup.runs - lineup.by_woba)
     return LineupView(rows, f"{lineup.runs:.2f}", f"wOBA 순서보다 경기당 +{gain:.2f}점 · {GAMES}경기 +{gain * GAMES:.0f}점",
-                      tuple(BenchPlayer(p.id, p.name, _position(p), _three(woba(rates(p, snap, rules))))
+                      tuple(BenchPlayer(p.id, p.name, _position(p), _three(woba(rates(p, snap, rules, lineup.against))))
                             for p in lineup.bench))
+
+
+def build_comparison(snap: Snapshot, code: str, base: int, other: int) -> Comparison | None:
+    """기준 선수와 고른 선수의 5툴. 선수가 명단에서 사라졌으면 None."""
+    everyone = {p.id: p for p in snap.players + snap.rivals}
+    if base not in everyone or other not in everyone:
+        return None
+    a, b = everyone[base], everyone[other]
+    scores = compare(snap, code, a, b)
+    if scores is None:
+        reason = "투수의 능력치 비교는 아직 지원하지 않습니다" if code in ("SP", "RP") else "스카우트 보고서가 없어 비교할 수 없습니다"
+        return Comparison(a.name, b.name, (), reason)
+    return Comparison(a.name, b.name, tuple(ToolRow(s.name, s.a, s.b, f"{s.b - s.a:+d}" if s.b != s.a else "0") for s in scores))

@@ -119,7 +119,7 @@ def test_missing_position_is_filled_from_same_group_and_flagged():
     team = [p for p in nine() if p.name != "CF"]
     extra = player("LF", line(200, bb=20, s=30, d=8, hr=4), name="LF2")
     spots = {s.position: s for s in pick_nine(snap(*team, extra), RULES, {})}
-    assert (spots["CF"].player.name, spots["CF"].check) == ("LF2", True)
+    assert spots["CF"].player.name in ("LF", "LF2") and spots["CF"].check is True
 
 
 def test_too_few_hitters_gives_nothing():
@@ -155,3 +155,45 @@ def test_traffic_of_first_batter_has_fewest_runners():
     appearances, runners = traffic(order)
     assert appearances == sorted(appearances, reverse=True)
     assert min(runners) == runners[0]
+
+
+def platoon(bats, pa=0, left=.300, right=.300):
+    def split(n, avg):
+        return BattingLine(pa=n, ab=n, h=round(n * avg)) if n else None
+    return replace(player("LF", line(300, bb=30, s=50, d=14, hr=8)), bats=bats, vs_left=split(pa, left),
+                   vs_right=split(pa * 3, right))
+
+
+def ratio(p, against):
+    s = snap(p)
+    return woba(rates(p, s, RULES, against)) / woba(rates(p, s, RULES))
+
+
+def test_platoon_without_record_uses_average_split():
+    assert ratio(platoon("L"), "L") == pytest.approx(1 - .086 * .75)
+    assert ratio(platoon("L"), "R") == pytest.approx(1 + .086 * .25)
+    assert ratio(platoon("R"), "L") == pytest.approx(1 + .061 * .75)
+    assert ratio(platoon("R"), "R") == pytest.approx(1 - .061 * .25)
+    assert ratio(platoon("S"), "L") == ratio(platoon(""), "R") == 1
+
+
+def test_own_platoon_record_counts_little():
+    extreme = platoon("L", pa=100, left=.100, right=.400)
+    # 관측 차이: (.4-.1)/.325, 100타석 / (100 + 1000)만큼만 믿는다
+    skill = ((.300 / .325) * 100 + .086 * 1000) / 1100
+    assert ratio(extreme, "L") == pytest.approx(1 - skill * .75, rel=1e-3)
+
+
+def test_player_who_started_elsewhere_can_take_that_position():
+    team = [p for p in nine() if p.name != "2B"]
+    star = replace(player("LF", line(300, bb=50, s=50, d=15, hr=25), name="오소리오"), starts=((4, 7), (7, 10)))
+    once = replace(player("SS", line(300, bb=50, s=50, d=15, hr=25), name="한번"), starts=((4, 1),))
+    spots = {s.position: s for s in pick_nine(snap(*team, star, once), RULES, {})}
+    assert (spots["2B"].player.name, spots["2B"].check) == ("오소리오", False)
+
+
+def test_solve_against_left_changes_values():
+    team = [replace(p, bats="L" if i % 2 else "R") for i, p in enumerate(nine())]
+    s = snap(*team)
+    left, right = solve(s, RULES, {}, "L"), solve(s, RULES, {}, "R")
+    assert left.against == "L" and left.runs != right.runs

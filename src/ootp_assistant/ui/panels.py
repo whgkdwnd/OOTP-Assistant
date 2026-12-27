@@ -1,16 +1,17 @@
 """왼쪽 목록의 줄과 오른쪽 상세 화면."""
+import math
 from collections.abc import Callable
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ..diagnose import REAL, SEASON, SLUMP
-from .style import (BODY, FAINT, GRAY, GREEN, LARGE, MUTED, RED, SMALL, TEXT, TRACK, YELLOW, font, label)
-from .view import AddedPlayer, Found, LineupRow, LineupView, OurPlayer, PlayerLine, PositionRow, SwapCard
+from .style import (BLUE, BODY, FAINT, GRAY, GREEN, LARGE, MUTED, ORANGE, RED, SMALL, TEXT, TRACK, YELLOW, font, label)
+from .view import AddedPlayer, Comparison, Found, LineupRow, LineupView, OurPlayer, PlayerLine, PositionRow, SwapCard
 
 TRADE_NOTE = "상대 선수는 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
-LINEUP_NOTE = "출루율, 장타율, wOBA는 기록이 적을수록 리그 평균에 가깝게 본 값입니다. 상대 투수의 좌우, 주루, 도루, 병살은 아직 반영하지 않습니다."
+LINEUP_NOTE = "출루율, 장타율, wOBA는 기록이 적을수록 리그 평균에 가깝게 본 값입니다. 좌우 상성은 MLB 평균(The Book, FanGraphs)을 바탕으로 봅니다. 주루, 도루, 병살은 아직 반영하지 않습니다."
 ADJUST_NOTE = "보정 성적은 기록이 적으면 리그 평균에 가깝게, 2군 기록은 낮춰서 본 값입니다."
 TAG_COLORS = {REAL: RED, SEASON: RED, SLUMP: YELLOW, "강점": GREEN}
 
@@ -238,19 +239,30 @@ def our_player_row(p: OurPlayer, selected: bool, remove: Callable[[int], None]) 
     return row
 
 
-def _added_player(p: AddedPlayer, remove: Callable[[int], None], column: QVBoxLayout) -> None:
-    column.addLayout(line(label(p.name, width=104), None, label(f"{p.where} · {p.amount}", SMALL, color=FAINT),
-                          label(p.season, strong=True, width=44, right=True), spacing=4))
+def _candidate(id: int, name: str, where: str, season: str, open_tools: Callable[[int], None]) -> ListRow:
+    """누르면 기준 선수와 5툴을 비교하는 선수 줄."""
+    row = ListRow(line(label(name, width=104), None, label(where, SMALL, color=FAINT),
+                       label(season, strong=True, width=44, right=True), spacing=4, margins=(4, 0, 4, 0)), 24)
+    row.setObjectName("base")
+    row.select(False)
+    row.setToolTip("누르면 5툴을 비교합니다")
+    row.clicked.connect(lambda: open_tools(id))
+    return row
+
+
+def _added_player(p: AddedPlayer, remove: Callable[[int], None], open_tools: Callable[[int], None],
+                  column: QVBoxLayout) -> None:
+    column.addWidget(_candidate(p.id, p.name, f"{p.where} · {p.amount}", p.season, open_tools))
     note = label(p.note, SMALL, color={True: GREEN, False: RED, None: FAINT}[p.better], wrap=True)
-    row = line(note, _remove_button(p.id, remove), spacing=4)
+    row = line(note, _remove_button(p.id, remove), spacing=4, margins=(4, 0, 4, 0))
     row.setStretch(0, 1)
     column.addLayout(row)
     column.addSpacing(8)
 
 
-def position_detail(row: PositionRow, choose: Callable[[int], None], remove: Callable[[int], None], box: AddBox,
-                    column: QVBoxLayout) -> None:
-    """choose: 비교 기준 선수를 눌렀을 때, remove: 추가한 선수를 뺄 때 부른다."""
+def position_detail(row: PositionRow, choose: Callable[[int], None], remove: Callable[[int], None],
+                    open_tools: Callable[[int], None], box: AddBox, column: QVBoxLayout) -> None:
+    """choose: 비교 기준 선수를, open_tools: 5툴을 볼 선수를 눌렀을 때, remove: 추가한 선수를 뺄 때 부른다."""
     column.addLayout(line(label(row.role, strong=True, color=YELLOW),
                           label(row.tag, SMALL, strong=True, color=TAG_COLORS.get(row.tag, GRAY)), None))
     column.addSpacing(4)
@@ -270,7 +282,7 @@ def position_detail(row: PositionRow, choose: Callable[[int], None], remove: Cal
         column.addWidget(label("내가 추가한 선수", SMALL, strong=True, color=MUTED))
         column.addSpacing(4)
         for p in row.added:
-            _added_player(p, remove, column)
+            _added_player(p, remove, open_tools, column)
         column.addSpacing(4)
     column.addWidget(box)
     column.addSpacing(16)
@@ -282,15 +294,84 @@ def position_detail(row: PositionRow, choose: Callable[[int], None], remove: Cal
         if not players:
             column.addWidget(label(row.none, SMALL, color=FAINT, wrap=True))
         for p in players:
-            column.addLayout(line(label(p.name, width=116), None,
-                                  label(f"{p.club} · {p.amount}" if p.club else p.amount, SMALL, color=FAINT),
-                                  label(p.season, strong=True, width=44, right=True), spacing=4))
+            where = f"{p.club} · {p.amount}" if p.club else p.amount
+            column.addWidget(_candidate(p.id, p.name, where, p.season, open_tools))
             if p.note:
-                column.addWidget(label(p.note, SMALL, color=FAINT))
+                column.addLayout(line(label(p.note, SMALL, color=FAINT), margins=(4, 0, 4, 0)))
             column.addSpacing(4)
         column.addSpacing(12)
     if len(row.groups) > 1:
         column.addWidget(label(TRADE_NOTE, SMALL, color=FAINT, wrap=True))
+
+
+class Radar(QWidget):
+    """두 선수의 5툴을 겹쳐 그린다. 점선은 리그 중간(50)이다."""
+
+    def __init__(self, view: Comparison):
+        super().__init__()
+        self._view = view
+        self.setFixedSize(232, 192)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center, radius, count = QPointF(116, 102), 70, len(self._view.tools)
+
+        def point(i: int, value: float) -> QPointF:
+            angle = 2 * math.pi * i / count
+            return QPointF(center.x() + radius * value / 100 * math.sin(angle),
+                           center.y() - radius * value / 100 * math.cos(angle))
+
+        for value in (25, 50, 75, 100):
+            middle = value == 50
+            painter.setPen(QPen(QColor(GRAY if middle else "#3a4454"), 1,
+                                Qt.PenStyle.DashLine if middle else Qt.PenStyle.SolidLine))
+            painter.drawPolygon(QPolygonF([point(i, value) for i in range(count)]))
+        painter.setFont(font(SMALL))
+        for i, tool in enumerate(self._view.tools):
+            painter.setPen(QColor("#3a4454"))
+            painter.drawLine(center, point(i, 100))
+            painter.setPen(QColor(MUTED))
+            at = point(i, 124)
+            painter.drawText(QRectF(at.x() - 30, at.y() - 8, 60, 16), Qt.AlignmentFlag.AlignCenter, tool.name)
+        for color, values in ((BLUE, [t.a for t in self._view.tools]), (ORANGE, [t.b for t in self._view.tools])):
+            fill = QColor(color)
+            fill.setAlpha(45)
+            painter.setPen(QPen(QColor(color), 2))
+            painter.setBrush(fill)
+            painter.drawPolygon(QPolygonF([point(i, v) for i, v in enumerate(values)]))
+            painter.setBrush(QColor(color))
+            for i, v in enumerate(values):
+                painter.drawEllipse(point(i, v), 2, 2)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def comparison_detail(view: Comparison, back: Callable[[], None], column: QVBoxLayout) -> None:
+    close = button("← 돌아가기", SMALL, 24, "back")
+    close.clicked.connect(lambda: back())
+    column.addLayout(line(close, None))
+    column.addSpacing(12)
+    column.addLayout(line(label("5툴 비교", strong=True), label("KBO 1군 타자 중 백분위", SMALL, color=FAINT), None))
+    column.addSpacing(8)
+    for name, color, note in ((view.a, BLUE, "기준"), (view.b, ORANGE, "비교")):
+        column.addLayout(line(label("●", SMALL, color=color), label(name, SMALL, strong=True, color=color),
+                              label(note, SMALL, color=FAINT), None))
+    column.addSpacing(8)
+    if view.empty:
+        column.addWidget(label(view.empty, SMALL, color=MUTED, wrap=True))
+        return
+    column.addWidget(Radar(view), 0, Qt.AlignmentFlag.AlignHCenter)
+    column.addSpacing(8)
+    for tool in view.tools:
+        a_wins, b_wins = tool.a > tool.b, tool.b > tool.a
+        column.addLayout(line(label(tool.name, SMALL, color=MUTED), None,
+                              label(str(tool.a), strong=a_wins, color=BLUE if a_wins else MUTED, width=44, right=True),
+                              label(str(tool.b), strong=b_wins, color=ORANGE if b_wins else MUTED, width=44, right=True),
+                              label(tool.diff, SMALL, color=FAINT, width=36, right=True)))
+        column.addSpacing(4)
+    column.addSpacing(8)
+    column.addWidget(label("점선은 리그 중간(50)입니다. 성적이 아니라 우리 스카우트의 평가라서 실제 능력과 다를 수 있습니다. "
+                           "수비와 송구는 이 포지션에 필요한 능력입니다.", SMALL, color=FAINT, wrap=True))
 
 
 def lineup_header() -> QHBoxLayout:

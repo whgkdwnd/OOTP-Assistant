@@ -57,6 +57,13 @@ def test_reads_scout_report_from_tree(built):
                                         (left, head, head, 0, 5, report)):
         game._put(node, "QQQBBxxxxxxIxxxxQ", l, root if node == head else head, r, 1, nil, key, value)
     game._put(team + L.TEAM_SCOUT_REPORTS, "Q", head)
+    arm = game._alloc(0xD0)
+    game._put(left, "QQQBBxxxxxxIxxxxQ", head, root, head, 1, 0, 6, arm)
+    game._put(arm + L.REPORT_PLAYER, "I", 6)
+    game._put(arm + L.REPORT_PITCHING, "4H", 500, 410, 390, 380)
+    game._put(arm + L.REPORT_STAMINA, "2B", 120, 15)
+    assert "투구 500/410/390/380 | 스태미나 120 | 구속 15" in probe_text(mem, base)
+    game._put(left, "QQQBBxxxxxxIxxxxQ", head, root, head, 1, 0, 5, report)
     game._put(report + L.REPORT_PLAYER, "I", 5)
     game._put(report + L.REPORT_BATTING, "6H", 410, 520, 300, 350, 330, 390)
     game._put(report + L.REPORT_RUNNING, "4B", 140, 120, 90, 110)

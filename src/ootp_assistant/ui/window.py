@@ -11,14 +11,15 @@ from ..game.reader import GameError
 from ..lineup import Lineup
 from ..models import Snapshot
 from ..worker import NAMED, Result
-from .panels import (AddBox, ListRow, button, heading, line, lineup_detail, lineup_header, lineup_row, player_line, position_detail, position_header, position_row, swap_detail,
+from .panels import (AddBox, ListRow, button, comparison_detail, heading, line, lineup_detail, lineup_header, lineup_row, player_line, position_detail, position_header, position_row, swap_detail,
                      swap_row)
 from .picks import LINEUP, Picks
 from .style import FAINT, MUTED, SHEET, SMALL, font, label
-from .view import GROUPS, LineupRow, LineupView, PositionRow, build_diagnosis, build_lineup, build_view, search_players
+from .view import GROUPS, LineupRow, LineupView, PositionRow, build_comparison, build_diagnosis, build_lineup, build_view, search_players
 
 ASK_NAME = "최근 성적을 쌓으려면 이 세이브의 이름을 정해주세요. 같은 세이브에는 항상 같은 이름을 쓰세요."
 ENTRY, DIAGNOSIS, ORDER = "엔트리 점검", "팀 진단", "타순"
+AGAINST = {"전체": "", "우완": "R", "좌완": "L"}
 HEADER_HEIGHT = 56  # 끌어서 창을 옮길 수 있는 위쪽 영역
 
 
@@ -28,6 +29,7 @@ class LineupRequest:
     snap: Snapshot
     rules: Rules
     picks: dict[str, int]
+    against: str  # 상대 선발의 손
 
 
 def _scroll(name: str = "") -> QScrollArea:
@@ -106,6 +108,8 @@ class OverlayWindow(QWidget):
         self._picked: dict[str, object] = {}  # 탭마다 고른 항목
         self._bases: dict[str, int] = {}  # 팀 진단에서 고른 {포지션: 비교 기준 선수 ID}
         self._picks = picks or Picks()  # 팀 진단에 직접 추가한 선수
+        self._comparing: tuple[str, int] | None = None  # 5툴을 비교 중인 (포지션, 선수)
+        self._against = "전체"
         self._request: LineupRequest | None = None  # 지금 보여줄 타순의 조건
         self._lineup: Lineup | None = None
         self._lineup_ready = False
@@ -175,6 +179,17 @@ class OverlayWindow(QWidget):
             filters.addButton(choice)
         self.filter_bar.setLayout(line(*filters.buttons(), None, spacing=4, margins=(0, 0, 0, 16)))
         left.addWidget(self.filter_bar)
+        self.hand_bar = QWidget()
+        self._hands = QButtonGroup(self)
+        for text in AGAINST:
+            choice = button(text, SMALL, 24, "filter")
+            choice.setCheckable(True)
+            choice.setChecked(text == self._against)
+            choice.clicked.connect(lambda _=False, t=text: self.choose_against(t))
+            self._hands.addButton(choice)
+        self.hand_bar.setLayout(line(label("상대 선발", SMALL, color=FAINT), *self._hands.buttons(), None, spacing=4,
+                                     margins=(12, 0, 0, 12)))
+        left.addWidget(self.hand_bar)
         self.list_area = _scroll()
         left.addWidget(self.list_area, 1)
         columns.addLayout(left, 3)
@@ -267,6 +282,12 @@ class OverlayWindow(QWidget):
         self._group = group
         self._render()
 
+    def choose_against(self, text: str) -> None:
+        self._against = text
+        for choice in self._hands.buttons():
+            choice.setChecked(choice.text() == text)
+        self._render()
+
     def visible_swaps(self) -> int:
         return self._swap_count
 
@@ -281,6 +302,9 @@ class OverlayWindow(QWidget):
 
     def remove_buttons(self) -> list[QPushButton]:
         return self.detail_area.widget().findChildren(QPushButton, "remove")
+
+    def back_button(self) -> QPushButton:
+        return self.detail_area.widget().findChild(QPushButton, "back")
 
     def undo_button(self) -> QPushButton:
         return self.detail_area.widget().findChild(QPushButton, "undo")
@@ -299,6 +323,7 @@ class OverlayWindow(QWidget):
         self.message.setVisible(r is None)
         self.content.setVisible(r is not None)
         self.filter_bar.setVisible(self._tab == ENTRY)
+        self.hand_bar.setVisible(self._tab == ORDER)
         self.team.setText(r.snap.team_name if r else "")
         self.date.setText(f"{r.snap.date.month}월 {r.snap.date.day}일" if r else "")
         self.info.setText("")
@@ -319,6 +344,7 @@ class OverlayWindow(QWidget):
         column.addWidget(row)
 
     def _pick(self, key: object) -> None:
+        self._comparing = None
         self._picked[self._tab] = key
         self._show_detail(key)
 
@@ -389,16 +415,26 @@ class OverlayWindow(QWidget):
             action(r.snap.save_key, row.code, player)
             self._render()
 
+        def open_tools(player: int | None) -> None:
+            self._comparing = (row.code, player) if player else None
+            self._render()
+
+        base = row.base or (row.players[0].id if row.players else None)
+        if self._comparing and self._comparing[0] == row.code and base:
+            view = build_comparison(r.snap, row.code, base, self._comparing[1])
+            if view:
+                comparison_detail(view, lambda: open_tools(None), column)
+                return
         shown = tuple(p.id for p in row.players + row.added)
         box = AddBox(lambda text: search_players(r.snap, row.code, text, shown), lambda id: change(self._picks.add, id))
-        position_detail(row, lambda id: self._choose_base(row.code, id), lambda id: change(self._picks.remove, id), box,
-                        column)
+        position_detail(row, lambda id: self._choose_base(row.code, id), lambda id: change(self._picks.remove, id),
+                        open_tools, box, column)
 
     def _add_lineup(self, column: QVBoxLayout, r: Result) -> None:
-        picks, old = self._picks.lineup(r.snap.save_key), self._request
-        same = old and old.picks == picks and (old.snap.players, old.snap.first_league) == (r.snap.players, r.snap.first_league)
+        picks, old, against = self._picks.lineup(r.snap.save_key), self._request, AGAINST[self._against]
+        same = old and (old.picks, old.against) == (picks, against) and (old.snap.players, old.snap.first_league) == (r.snap.players, r.snap.first_league)
         if not same:
-            self._request, self._lineup, self._lineup_ready = LineupRequest(r.snap, self._rules, picks), None, False
+            self._request, self._lineup, self._lineup_ready = LineupRequest(r.snap, self._rules, picks, against), None, False
         self.info.setText("시즌 성적 기준")
         if not self._lineup_ready:
             column.addWidget(label("타순을 계산하는 중입니다.", SMALL, color=MUTED))

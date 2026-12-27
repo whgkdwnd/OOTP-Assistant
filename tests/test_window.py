@@ -389,7 +389,7 @@ def lineup_window():
     result = replace(make_result(), snap=team())
 
     def answer(request):
-        w.show_lineup(request, solve(request.snap, request.rules, request.picks))
+        w.show_lineup(request, solve(request.snap, request.rules, request.picks, request.against))
     return w, asked, result, answer
 
 
@@ -446,3 +446,35 @@ def test_immediate_lineup_answer_is_drawn_once(qapp):
     w.choose_tab("타순")
     assert len(w.rows()) == 9
     assert detail_text(w).count("경기당 기대득점") == 1
+
+
+def test_click_candidate_shows_tools_and_back(qapp):
+    from dataclasses import replace
+    from test_diagnosis_view import squad
+    from test_tools import tools
+    main, sub, snap = squad()
+    snap = replace(snap, players=tuple(replace(p, tools=tools(90)) for p in snap.players),
+                   rivals=tuple(replace(p, tools=tools(100)) for p in snap.rivals))
+    w = OverlayWindow()
+    w.show_result(replace(diagnosed(), snap=snap))
+    w.choose_tab("팀 진단")
+    QTest.mouseClick(w.base_rows()[1], Qt.MouseButton.LeftButton)  # 백업을 기준으로
+    row = next(r for r in w.base_rows() if "상대이" in texts(r))
+    QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+    text = detail_text(w)
+    assert "5툴 비교" in text and "백업이" in text and "상대이" in text and "송구" in text
+    w.back_button().click()
+    assert "5툴 비교" not in detail_text(w) and "우리 1군" in detail_text(w)
+
+
+def test_lineup_against_left_or_right(qapp):
+    w, asked, result, answer = lineup_window()
+    w.show_result(result)
+    assert w.hand_bar.isHidden()
+    w.choose_tab("타순")
+    assert not w.hand_bar.isHidden() and asked[-1].against == ""
+    w.choose_against("좌완")
+    assert asked[-1].against == "L"
+    w.choose_against("우완")
+    assert asked[-1].against == "R"
+    assert [b.text() for b in w._hands.buttons() if b.isChecked()] == ["우완"]

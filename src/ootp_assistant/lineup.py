@@ -9,6 +9,7 @@ from itertools import combinations
 from typing import NamedTuple
 
 from .config import Rules
+from .diagnose import MIN_STARTS, starts_at
 from .models import BattingLine, Player, Snapshot
 from .recommend import INFIELD, OUTFIELD, POSITIONS
 
@@ -38,6 +39,9 @@ class Rates(NamedTuple):
 
 # FanGraphs 안정화 타석 N(상관 0.7)을 N/(N+K)=0.7로 바꾼 값. K타석만큼의 리그 평균을 섞는다.
 REGRESSION = Rates(bb=51, hp=103, s=124, d=690, t=690, hr=73)
+# 타자의 좌우 상성(전체 wOBA에 대한 비율)과, 그 평균을 몇 타석만큼 섞을지. The Book과 FanGraphs(2007~2009 MLB)의 값.
+PLATOON = {"L": (.086, 1000), "R": (.061, 2200)}
+LEFT_SHARE = 0.25  # 좌투수 상대 타석의 비율. 좌우 값의 평균이 원래 능력과 같도록 맞추는 데 쓴다
 WOBA = Rates(bb=.690, hp=.722, s=.888, d=1.271, t=1.616, hr=2.101)  # FanGraphs 2013년 가중치
 
 
@@ -65,6 +69,7 @@ class Lineup:
     runs: float  # 경기당 기대득점
     by_woba: float  # wOBA가 높은 순서로 놓았을 때
     bench: tuple[Player, ...]
+    against: str = ""  # 상대 선발의 손. L, R 또는 빈칸(전체)
 
 
 def _events(line: BattingLine | None) -> Rates:
@@ -73,13 +78,33 @@ def _events(line: BattingLine | None) -> Rates:
     return Rates(line.bb, line.hp, line.h - line.d - line.t - line.hr, line.d, line.t, line.hr)
 
 
-def rates(p: Player, snap: Snapshot, rules: Rules) -> Rates | None:
+def platoon_factor(p: Player, against: str) -> float:
+    """상대 투수의 손에 따라 출루 확률에 곱할 값. 한 시즌 좌우 기록은 대부분 우연이라 평균 상성 쪽으로 크게 당긴다."""
+    if not against or p.bats not in PLATOON:
+        return 1.0
+    skill, trust = PLATOON[p.bats]
+    left, right = p.vs_left, p.vs_right
+    if left and right and left.pa and right.pa and (whole := _raw_woba(left + right)):
+        better_side = _raw_woba(right) - _raw_woba(left)
+        seen = (better_side if p.bats == "L" else -better_side) / whole
+        skill = (seen * left.pa + skill * trust) / (left.pa + trust)
+    if p.bats == "R":
+        skill = -skill
+    return max(0.1, 1 - skill * (1 - LEFT_SHARE) if against == "L" else 1 + skill * LEFT_SHARE)
+
+
+def _raw_woba(line: BattingLine) -> float:
+    return woba(_events(line)) / line.pa
+
+
+def rates(p: Player, snap: Snapshot, rules: Rules, against: str = "") -> Rates | None:
     """리그 평균으로 당긴 타석당 확률. 2군 기록은 farm_ops만큼 낮춰 함께 쓴다. 투수이거나 리그 기록이 없으면 None."""
     league = snap.first_league.batting
     if p.position == 1 or not league.pa:
         return None
     pa = sum(line.pa for line in (p.first, p.farm) if isinstance(line, BattingLine))
-    return Rates(*((first + rules.farm_ops * farm + k * average / league.pa) / (pa + k) for first, farm, k, average
+    factor = platoon_factor(p, against)
+    return Rates(*(factor * (first + rules.farm_ops * farm + k * average / league.pa) / (pa + k) for first, farm, k, average
                    in zip(_events(p.first), _events(p.farm), REGRESSION, _events(league), strict=True)))
 
 
@@ -218,39 +243,48 @@ def _same_group(a: str, b: str) -> bool:
     return {a, b} <= INFIELD or {a, b} <= OUTFIELD
 
 
-def pick_nine(snap: Snapshot, rules: Rules, picks: dict[str, int]) -> tuple[Spot, ...]:
-    """선발 9명. picks는 사용자가 고른 {자리: 선수 ID}. 9명을 채울 수 없으면 빈 값."""
+def can_play(p: Player, position: str) -> bool:
+    """주 포지션이거나 올해 그 자리에 여러 번 선발로 나왔다. 지명타자는 누구나 된다."""
+    return position == "DH" or POSITIONS.get(p.position) == position or starts_at(p, position) >= MIN_STARTS
+
+
+def pick_nine(snap: Snapshot, rules: Rules, picks: dict[str, int], against: str = "") -> tuple[Spot, ...]:
+    """wOBA 합이 가장 큰 선발 9명. picks는 사용자가 고른 {자리: 선수 ID}. 9명을 채울 수 없으면 빈 값."""
     ready = {p.id: (p, r) for p in snap.players if p.on_first_team and p.active and not p.injured
-             and (r := rates(p, snap, rules))}
-    if len(ready) < 9:
+             and (r := rates(p, snap, rules, against))}
+    spots = (*FIELD, "DH")
+    if len(ready) < len(spots):
         return ()
-    order = sorted(ready, key=lambda id: (-woba(ready[id][1]), id))
-    chosen: dict[str, int] = {}
-
-    def main(id: int) -> str:
-        return POSITIONS.get(ready[id][0].position, "?")
-
-    def take(position: str, fits) -> None:
-        if position not in chosen:
-            if (id := next((id for id in order if id not in chosen.values() and fits(id)), None)) is not None:
-                chosen[position] = id
-
+    fixed: dict[str, int] = {}
     for position, id in picks.items():
-        if id in ready and id not in chosen.values():
-            chosen[position] = id
-    picked = set(chosen)
-    for position in FIELD:
-        take(position, lambda id: main(id) == position)
-    for position in FIELD:
-        take(position, lambda id: _same_group(main(id), position))
-    for position in (*FIELD, "DH"):
-        take(position, lambda id: True)
-    return tuple(Spot(position, *ready[chosen[position]], position != "DH" and main(chosen[position]) != position,
-                      position in picked) for position in (*FIELD, "DH"))
+        if position in spots and id in ready and id not in fixed.values():
+            fixed[position] = id
+    free = [i for i, position in enumerate(spots) if position not in fixed]
+
+    def value(id: int, position: str) -> float:
+        """맡을 수 없는 자리는 다른 방법이 없을 때만 쓰도록 크게 깎는다."""
+        p, r = ready[id]
+        cost = 0 if can_play(p, position) else 1 if _same_group(POSITIONS.get(p.position, "?"), position) else 5
+        return woba(r) - cost
+
+    # 채운 자리의 집합마다 가장 좋은 배치를 남기며 선수를 한 명씩 더한다
+    best: dict[int, tuple[float, tuple[tuple[int, int], ...]]] = {0: (0.0, ())}
+    for id in sorted(ready, key=lambda id: (-woba(ready[id][1]), id)):
+        if id in fixed.values():
+            continue
+        for filled, (total, placed) in list(best.items()):
+            for i in free:
+                if not filled >> i & 1:
+                    new = total + value(id, spots[i])
+                    if filled | 1 << i not in best or new > best[filled | 1 << i][0] + 1e-12:
+                        best[filled | 1 << i] = new, (*placed, (i, id))
+    chosen = fixed | {spots[i]: id for i, id in best[sum(1 << i for i in free)][1]}
+    return tuple(Spot(position, *ready[chosen[position]], not can_play(ready[chosen[position]][0], position),
+                      position in fixed) for position in spots)
 
 
-def solve(snap: Snapshot, rules: Rules, picks: dict[str, int]) -> Lineup | None:
-    spots = pick_nine(snap, rules, picks)
+def solve(snap: Snapshot, rules: Rules, picks: dict[str, int], against: str = "") -> Lineup | None:
+    spots = pick_nine(snap, rules, picks, against)
     if not spots:
         return None
     order = [spots[i] for i in best_order([s.rates for s in spots])]
@@ -267,8 +301,8 @@ def solve(snap: Snapshot, rules: Rules, picks: dict[str, int]) -> Lineup | None:
     starting = {s.player.id for s in spots}
     bench = [p for p in snap.players if p.on_first_team and p.active and not p.injured and p.id not in starting
              and p.position != 1]
-    bench.sort(key=lambda p: (-woba(rates(p, snap, rules)), p.id))
+    bench.sort(key=lambda p: (-woba(rates(p, snap, rules, against)), p.id))
     return Lineup(
         tuple(Slot(s.position, s.player, s.rates, s.check, s.picked, i + 1, times[i], runners[i], tuple(sorted(close[i])))
               for i, s in enumerate(order)),
-        runs, expected_runs(sorted(line, key=lambda r: -woba(r))), tuple(bench))
+        runs, expected_runs(sorted(line, key=lambda r: -woba(r))), tuple(bench), against)

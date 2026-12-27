@@ -59,7 +59,7 @@ class Solver(QObject):
     @Slot(object)
     def solve(self, request) -> None:
         try:
-            lineup = solve(request.snap, request.rules, request.picks)
+            lineup = solve(request.snap, request.rules, request.picks, request.against)
         except Exception:
             log.exception("타순 계산 실패")
             lineup = None
