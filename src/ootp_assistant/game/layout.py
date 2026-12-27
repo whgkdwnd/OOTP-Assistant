@@ -1,6 +1,7 @@
 """OOTP 27 메모리 배치. 게임 패치로 깨지면 이 파일만 고친다.
 
-실제 KBO 세이브(2026-12)에서 확인한 값이다. DB_SAVE_PATH와 LEAGUE_STATS_PATH는 미확인.
+실제 KBO 세이브(2026-12)에서 확인한 값이다. 단, DB_SAVE_PATH와 LEAGUE_STATS_PATH는
+그 세이브에서 비어 있었다.
 """
 
 DB_PLAYERS = 0x30
@@ -8,9 +9,11 @@ DB_TEAMS = 0x90
 DB_MANAGERS = 0xF0
 DB_WORLD = 0x2D8
 DB_SAVE_PATH = 0x1A58
+DB_BYTES = 0x2200
 
 WORLD_DATE = 0x1B8  # uint16 연, uint8 일, uint8 월
 WORLD_LEAGUES = 0x1F0
+WORLD_BYTES = 0x600
 
 LEAGUE_NAME = 0x40
 LEAGUE_ABBR = 0x58

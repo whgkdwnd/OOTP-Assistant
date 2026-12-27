@@ -86,3 +86,11 @@ def test_line_math():
     assert BattingLine(pa=112, ab=100, h=30, d=5, t=1, hr=4, bb=10, hp=1, sf=1).ops == pytest.approx(.856, abs=.001)
     assert BattingLine().ops is None and PitchingLine().era is None
     assert BattingLine(pa=5, h=2) - BattingLine(pa=3, h=1) == BattingLine(pa=2, h=1)
+
+
+def test_save_key_is_found_by_scanning_only_when_unambiguous(game):
+    game.save_path = ""
+    game.stray_strings = ["hello", r"C:\s\내 리그.lg\news", r"C:\s\내 리그.lg"]
+    assert read_snapshot(*game.build()).save_key == r"C:\s\내 리그.lg"
+    game.stray_strings.append(r"C:\s\다른 리그.lg")
+    assert read_snapshot(*game.build()).save_key == "unknown"

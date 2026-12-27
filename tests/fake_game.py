@@ -24,6 +24,7 @@ class FakeGame:
         self.date = (2026, 4, 17)
         self.save_path = r"C:\saves\KBO.lg" + "\\news"
         self.league_path = ""
+        self.stray_strings = []
         self.leagues, self.teams, self.players = [], [], []
         self.manager = 1
         self.has_database = True
@@ -151,6 +152,8 @@ class FakeGame:
         self._put(date_at, "HBB", year, day, month)
         self._put(db + L.DB_WORLD, "Q", world)
         self._string(db + L.DB_SAVE_PATH, self.save_path)
+        for i, text in enumerate(self.stray_strings):
+            self._put(world + 0x100 + 8 * i, "Q", self._raw(text.encode()))
         self._vector(world + L.WORLD_LEAGUES, [self._league(*x) for x in self.leagues])
         self._vector(db + L.DB_TEAMS, [self._team(*x) for x in self.teams])
         self._put(manager + L.MANAGER_TEAM, "I", self.manager)

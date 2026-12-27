@@ -9,7 +9,6 @@ from .store import Recent
 POSITIONS = {1: "P", 2: "C", 3: "1B", 4: "2B", 5: "3B", 6: "SS", 7: "LF", 8: "CF", 9: "RF", 10: "DH"}
 INFIELD, OUTFIELD = {"1B", "2B", "3B", "SS"}, {"LF", "CF", "RF"}
 SMALL_PA, SMALL_IP = 50, 15
-MAX_WATCH = 5
 
 
 @dataclass(frozen=True)
@@ -129,4 +128,4 @@ def recommend(snap: Snapshot, recents: dict[int, Recent], rules: Rules) -> Repor
     watch = [p for p in farm if p not in ups
              and _better(p.farm, _rate(p.farm), _average(snap.farm_league, p.farm)) >= 0]
     watch.sort(key=lambda p: (-_amount(p.farm), p.id))
-    return Report(tuple(swaps[:rules.max_swaps]), tuple(cautions), tuple(watch[:MAX_WATCH]))
+    return Report(tuple(swaps[:rules.max_swaps]), tuple(cautions), tuple(watch))

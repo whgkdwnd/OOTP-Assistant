@@ -9,6 +9,7 @@ from .memory import HIGH, LOW, Memory
 MAX_PLAYERS, MAX_TEAMS, MAX_LEAGUES, MAX_STATS = 500_000, 25_000, 250, 400
 ACTIVE_RANGE = range(20, 36)
 MAX_UNNAMED = 0.10
+UNKNOWN_SAVE = "unknown"
 LAYOUT_MESSAGE = "게임 데이터를 올바르게 읽지 못했습니다. 게임 패치로 읽기 위치가 바뀌었을 수 있습니다."
 
 
@@ -122,13 +123,25 @@ def _name(mem: Memory, player: bytes) -> str:
     return (last + first if len(last) == 1 else f"{last} {first}").strip()
 
 
+def _lg_path(text: str) -> str:
+    end = text.lower().find(".lg")
+    return text[:end + 3] if end > 0 else ""
+
+
 def _save_key(mem: Memory, db: int, league: int) -> str:
+    """세이브 경로. 하나로 확정할 수 없으면 "unknown"."""
     for addr in (db + L.DB_SAVE_PATH, league + L.LEAGUE_STATS_PATH):
-        path = mem.string(addr, 512)
-        end = path.lower().find(".lg")
-        if end > 0:
-            return path[:end + 3]
-    return "unknown"
+        if path := _lg_path(mem.string(addr, 512)):
+            return path
+    found: dict[str, str] = {}
+    for start, size in ((db, L.DB_BYTES), (mem.number(db + L.DB_WORLD, "Q"), L.WORLD_BYTES)):
+        for at in range(0, size, 0x100):
+            raw = mem.read(start + at, 0x100) or b""
+            for (ptr,) in struct.iter_unpack("<Q", raw):
+                if LOW <= ptr <= HIGH and (path := _lg_path(mem.text(ptr, 512))):
+                    name = path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+                    found[name] = max(found.get(name, ""), path, key=len)
+    return next(iter(found.values())) if len(found) == 1 else UNKNOWN_SAVE
 
 
 def _possible(line: Line | None) -> bool:
