@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from ..config import Rules
-from ..diagnose import SLUMP, Diagnosis, Standing, Target
+from ..diagnose import CLUBS, SLUMP, Diagnosis, Standing, Target
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, role, season_line, trend
 from ..store import Recent
@@ -111,7 +111,10 @@ def build_view(snap: Snapshot, report: Report, recents: dict[int, Recent], demot
 
 
 def _ranks(recent: Standing | None, season: Standing | None) -> str:
-    return " · ".join(f"{name} {_rate(s.line)} {s.rank}위" for name, s in (("최근", recent), ("시즌", season)) if s)
+    def rank(s: Standing) -> str:
+        return f"{s.rank}위" if s.clubs >= CLUBS else f"{s.clubs}개 구단 중 {s.rank}위"
+
+    return " · ".join(f"{name} {_rate(s.line)} {rank(s)}" for name, s in (("최근", recent), ("시즌", season)) if s)
 
 
 def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis) -> DiagnosisView:
@@ -128,13 +131,19 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis) -> DiagnosisView:
 
     cards = []
     for w in diagnosis.weaknesses:
+        none = "기준을 넘는 선수가 없습니다" if w.has_regular else "비교할 우리 1군 선수가 없습니다"
         groups = [("우리 2군", w.own_farm)]
         if w.kind != SLUMP:
             groups += [("상대 1군", w.rival_first), ("상대 2군", w.rival_farm)]
         cards.append(WeaknessCard(
             POSITION_NAMES[w.role], w.kind, _ranks(w.recent, w.season),
-            tuple((name, tuple(text(t) for t in found) or ("기준을 넘는 선수가 없습니다",)) for name, found in groups)))
-    empty = "" if cards else "뚜렷한 약점이 없습니다" if diagnosis.ranked else "순위를 매길 기록이 아직 부족합니다"
+            tuple((name, tuple(text(t) for t in found) or (none,)) for name, found in groups)))
+    if not snap.rivals_ok:
+        empty = "다른 구단의 기록을 올바르게 읽지 못해 진단하지 않습니다"
+    elif not diagnosis.ranked:
+        empty = "순위를 매길 기록이 아직 부족합니다"
+    else:
+        empty = "" if cards else "뚜렷한 약점이 없습니다"
     return DiagnosisView(
         title=f"{snap.team_name} 팀 진단 · {snap.date}",
         period=f"최근 {diagnosis.days}일" if diagnosis.days else "최근 수집 중 · 시즌 순위로 표시",

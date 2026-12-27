@@ -137,8 +137,16 @@ def test_reads_rival_first_and_farm_players(game):
     assert (farm.name, farm.first, farm.farm.pa) == ("이이천", None, 30)
 
 
-def test_broken_rival_record_is_refused(game):
-    add_doosan(game, h=39)
-    with pytest.raises(GameError) as e:
-        read_snapshot(*game.build())
-    assert e.value.kind == "layout"
+@pytest.mark.parametrize("break_it", ["hits", "names"])
+def test_broken_rivals_only_turn_off_diagnosis(game, break_it):
+    add_doosan(game, **(dict(h=39) if break_it == "hits" else {}))
+    if break_it == "names":
+        game.players[-1]["last"] = game.players[-1]["first"] = ""
+    s = read_snapshot(*game.build())
+    assert len(s.players) == 29
+    assert (s.rivals, s.clubs, s.rivals_ok) == ((), (), False)
+
+
+def test_good_rivals_are_marked_ok(game):
+    add_doosan(game)
+    assert read_snapshot(*game.build()).rivals_ok is True

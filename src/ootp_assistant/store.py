@@ -36,17 +36,22 @@ class Store:
                 self._db.execute("ALTER TABLE history ADD COLUMN rival INTEGER")  # 이전 버전의 기록은 NULL
 
     def record(self, snap: Snapshot, keep_days: int = 60) -> None:
-        """오늘 상태를 저장한다. 이전 세이브를 불러온 경우 그 뒤의 기록과, 보관 기간이 지난 기록은 버린다."""
+        """오늘 상태를 저장한다. 이전 세이브를 불러온 경우 그 뒤의 기록은 버린다.
+
+        저장한 날 중 최근 keep_days일치만 남긴다. 지난 날수로 자르면 날짜를 크게 건너뛸 때 비교할 기록이 사라진다.
+        """
         day = snap.date.isoformat()
-        oldest = (snap.date - datetime.timedelta(days=keep_days)).isoformat()
         with self._db:
-            self._db.execute("DELETE FROM history WHERE save_key = ? AND (game_date >= ? OR game_date < ?)",
-                             (snap.save_key, day, oldest))
+            self._db.execute("DELETE FROM history WHERE save_key = ? AND game_date >= ?", (snap.save_key, day))
             self._db.executemany(
                 "INSERT INTO history (save_key, game_date, player_id, on_first, first, farm, rival)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(snap.save_key, day, p.id, p.on_first_team, _dump(p.first), _dump(p.farm), rival)
                  for rival, group in ((0, snap.players), (1, snap.rivals)) for p in group])
+            self._db.execute(
+                "DELETE FROM history WHERE save_key = :save AND game_date < (SELECT MIN(game_date) FROM ("
+                "SELECT DISTINCT game_date FROM history WHERE save_key = :save ORDER BY game_date DESC LIMIT :keep))",
+                {"save": snap.save_key, "keep": keep_days})
 
     def last_date(self, save_key: str) -> datetime.date | None:
         day = self._db.execute("SELECT MAX(game_date) FROM history WHERE save_key = ?", (save_key,)).fetchone()[0]
@@ -108,9 +113,11 @@ class Store:
     def demoted_days(self, snap: Snapshot) -> dict[int, int]:
         """지금 2군인 선수가 1군에서 내려온 것으로 처음 저장된 뒤 지난 날수."""
         rows = self._db.execute(
-            "SELECT player_id, MIN(game_date) FROM history h WHERE save_key = :save AND game_date <= :day"
-            " AND game_date > (SELECT MAX(game_date) FROM history WHERE save_key = :save AND game_date <= :day"
-            " AND player_id = h.player_id AND on_first = 1 AND rival IS NOT 1) GROUP BY player_id",
+            "WITH last AS MATERIALIZED (SELECT player_id, MAX(game_date) AS day FROM history WHERE save_key = :save"
+            " AND game_date <= :day AND on_first = 1 AND rival IS NOT 1 GROUP BY player_id)"
+            " SELECT h.player_id, MIN(h.game_date) FROM history h CROSS JOIN last ON last.player_id = h.player_id"
+            " WHERE h.save_key = :save AND h.game_date <= :day AND h.game_date > last.day AND h.rival IS NOT 1"
+            " GROUP BY h.player_id",
             {"save": snap.save_key, "day": snap.date.isoformat()})
         farm = {p.id for p in snap.players if not p.on_first_team}
         return {id: (snap.date - datetime.date.fromisoformat(day)).days for id, day in rows if id in farm}

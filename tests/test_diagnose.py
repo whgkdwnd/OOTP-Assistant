@@ -192,3 +192,25 @@ def test_empty_league_returns_empty_diagnosis():
 def test_tells_whether_anything_was_ranked():
     assert diagnose(snap(*regulars(mine=200)), None, RULES).ranked is True
     assert diagnose(snap(*regulars()[:3]), None, RULES).ranked is False
+
+
+@pytest.mark.parametrize("rank, clubs, expected", [
+    (4, 6, None), (5, 6, None), (6, 6, "시즌 약점"), (7, 8, "시즌 약점"), (6, 8, None), (8, 10, "시즌 약점")])
+def test_weak_range_shrinks_when_few_clubs_are_ranked(rank, clubs, expected):
+    assert kind(None, rank, 0, clubs, RULES) == expected
+
+
+def test_blocked_ignores_tiny_samples_and_injured_first_teamers():
+    team = regulars(others=[65] * 9)
+    tiny = replace(player("2B", hits(1, 0)), club_id=2)
+    hurt = replace(player("2B", bat(300, 1.4), injured=True), club_id=3)
+    a, b = farmhand(2, 1.1), farmhand(3, 1.1)
+    w = only(diagnose(snap(*team, tiny, hurt, a, b), None, RULES))
+    assert {t.player.id: t.blocked for t in w.rival_farm} == {a.id: False, b.id: False}
+
+
+def test_missing_regular_is_reported():
+    team = regulars()
+    assert only(diagnose(snap(*team), None, RULES)).has_regular is True
+    team[0] = replace(team[0], on_first_team=False, active=False, farm=None)
+    assert only(diagnose(snap(*team), None, RULES)).has_regular is False

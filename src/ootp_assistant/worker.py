@@ -132,7 +132,7 @@ class Poller:
     def _history(self, snap: Snapshot) -> tuple[dict[int, Recent], dict[int, int], LeagueRecent | None]:
         try:
             days = self._rules.recent_days
-            self._store.record(snap, self._rules.keep_days)
+            self._store.record(snap, max(self._rules.keep_days, days + 1))
             return self._store.recent(snap, days), self._store.demoted_days(snap), self._store.league_recent(snap, days)
         except sqlite3.Error:
             log.exception("기록 저장 실패")

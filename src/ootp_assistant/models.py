@@ -84,3 +84,4 @@ class Snapshot:
     farm_league: LeagueTotals
     rivals: tuple[Player, ...] = ()  # 다른 KBO 구단의 1군과 2군 선수
     clubs: tuple[tuple[int, str], ...] = ()  # 선수가 있는 KBO 구단의 (ID, 이름)
+    rivals_ok: bool = True  # False면 다른 구단의 기록이 이상해서 비워두었다

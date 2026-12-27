@@ -198,10 +198,12 @@ def test_diagnosis_uses_recent_league_records(poller, game):
     assert [(w.role, w.kind, w.recent.line.h) for w in d.weaknesses] == [("2B", "진짜 약점", 2)]
 
 
-def test_keep_days_setting_is_used(game, tmp_path):
-    p = Poller(lambda: (*game.build(), 77), Store(tmp_path / "h.db"), Rules(keep_days=5), wait=lambda s: None)
-    p.poll()
-    game.date = (2026, 4, 25)
-    p._link = None
-    p.poll()
-    assert saved_days(p) == ["2026-04-25"]
+@pytest.mark.parametrize("keep, recent, expected", [(5, 3, 5), (2, 6, 7)])
+def test_keep_days_never_cuts_recent_period(game, tmp_path, keep, recent, expected):
+    p = Poller(lambda: (*game.build(), 77), Store(tmp_path / "h.db"), Rules(keep_days=keep, recent_days=recent),
+               wait=lambda s: None)
+    for day in range(1, 10):
+        game.date = (2026, 4, day)
+        p._link = None
+        p.poll()
+    assert len(saved_days(p)) == expected

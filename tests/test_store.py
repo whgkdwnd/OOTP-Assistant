@@ -134,13 +134,44 @@ def test_league_recent_uses_first_league_even_for_demoted(store):
     assert {id: line.pa for id, line in store.league_recent(now).lines.items()} == {1: 7, 50: 2}
 
 
-def test_history_older_than_60_days_is_removed(store):
-    store.record(snap(1, 5, save="B.lg", month=5))
-    store.record(snap(1, 5, month=5))
-    store.record(snap(2, 6, month=5))
-    store.record(snap(1, 60, month=7))  # 5월 2일은 60일 전, 5월 1일은 61일 전
-    days = list(store._db.execute("SELECT save_key, game_date FROM history ORDER BY 1, 2"))
-    assert days == [("A.lg", "2026-05-02"), ("A.lg", "2026-07-01"), ("B.lg", "2026-05-01")]
+def saved(store, save="A.lg"):
+    return [d for d, in store._db.execute(
+        "SELECT DISTINCT game_date FROM history WHERE save_key = ? ORDER BY 1", (save,))]
+
+
+def test_only_latest_saved_days_are_kept(store):
+    store.record(snap(1, 5, save="B.lg"), keep_days=3)
+    for day in (1, 2, 3, 4):
+        store.record(snap(day, 5), keep_days=3)
+    assert saved(store) == ["2026-06-02", "2026-06-03", "2026-06-04"]
+    assert saved(store, "B.lg") == ["2026-06-01"]
+
+
+def test_long_jump_keeps_baseline_and_earlier_days(store):
+    store.record(snap(1, 5, month=4))
+    store.record(snap(2, 8, month=4))
+    later = snap(20, 60, month=8)
+    store.record(later)
+    assert store.recent(later)[1].line.pa == 52
+    store.record(snap(3, 9, month=4))  # 다시 4월 세이브로 돌아온다
+    assert saved(store) == ["2026-04-01", "2026-04-02", "2026-04-03"]
+
+
+def test_demoted_days_is_fast_with_whole_league(store):
+    import time
+    for day in range(1, 13):
+        store.record(snap(day, day, on_first=day < 5, rivals=tuple(rival(day, id=100 + i) for i in range(900))))
+    start = time.perf_counter()
+    assert store.demoted_days(snap(12, 12, on_first=False)) == {1: 7}
+    assert time.perf_counter() - start < 1
+
+
+def test_time_at_another_club_is_not_counted_as_demoted(store):
+    store.record(snap(1, 5))
+    store.record(snap(2, 5, id=2, rivals=(rival(5, id=1),)))
+    now = snap(17, 5, on_first=False)
+    store.record(now)
+    assert store.demoted_days(now) == {1: 0}
 
 
 def test_rivals_do_not_change_recent_or_demoted_days(store):

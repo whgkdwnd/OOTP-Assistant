@@ -157,10 +157,14 @@ def _possible(line: Line | None) -> bool:
     return line is None or line.gs <= line.g
 
 
-def _check(players: list[Player], rivals: list[Player]) -> None:
+def _plausible(players: list[Player]) -> bool:
+    return (sum(not p.name for p in players) <= MAX_UNNAMED * len(players)
+            and all(_possible(p.first) and _possible(p.farm) for p in players))
+
+
+def _check(players: list[Player]) -> None:
     active = sum(p.on_first_team and p.active for p in players)
-    unnamed = any(sum(not p.name for p in group) > MAX_UNNAMED * len(group) for group in (players, rivals))
-    if unnamed or not all(_possible(p.first) and _possible(p.farm) for p in players + rivals):
+    if not _plausible(players):
         raise GameError("layout", LAYOUT_MESSAGE)
     if active not in ACTIVE_RANGE:
         raise GameError("roster", f"1군 활성 인원이 {active}명으로 읽혀 추천하지 않습니다. "
@@ -223,12 +227,14 @@ def read_snapshot(mem: Memory, base: int) -> Snapshot:
 
     if read_date(mem, base) != date:
         raise GameError("busy", "게임이 날짜를 진행하는 중입니다.")
-    _check(players, rivals)
-    staffed = {p.club_id for p in players + rivals}  # 선수가 없는 올스타팀 등은 뺀다
+    _check(players)
+    rivals_ok = _plausible(rivals)  # 이상하면 팀 진단만 끄고 엔트리 점검은 계속한다
+    staffed = {p.club_id for p in players + rivals} if rivals_ok else set()  # 선수가 없는 올스타팀 등은 뺀다
     name = f"{mem.string(teams[mine] + L.TEAM_CITY)} {mem.string(teams[mine] + L.TEAM_NICKNAME)}".strip()
     return Snapshot(
         save_key=_save_key(mem, db, leagues[first_league]), date=date, team_id=mine, team_name=name,
         players=tuple(players),
         first_league=LeagueTotals(_total(BattingLine, first_lines), _total(PitchingLine, first_lines)),
         farm_league=LeagueTotals(_total(BattingLine, farm_lines), _total(PitchingLine, farm_lines)),
-        rivals=tuple(rivals), clubs=tuple((t, mem.string(teams[t] + L.TEAM_CITY)) for t in sorted(staffed)))
+        rivals=tuple(rivals) if rivals_ok else (), rivals_ok=rivals_ok,
+        clubs=tuple((t, mem.string(teams[t] + L.TEAM_CITY)) for t in sorted(staffed)))

@@ -71,3 +71,20 @@ def test_no_weakness_text():
     assert build_diagnosis(SNAP, DIAGNOSIS).empty == ""
     assert build_diagnosis(SNAP, Diagnosis((), (), 14, True)).empty == "뚜렷한 약점이 없습니다"
     assert build_diagnosis(SNAP, Diagnosis()).empty == "순위를 매길 기록이 아직 부족합니다"
+
+
+def test_rank_tells_when_only_some_clubs_are_ranked():
+    w = replace(WEAK, recent=None, season=Standing(batting(100, .610), 6, 6))
+    c, = build_diagnosis(SNAP, replace(DIAGNOSIS, weaknesses=(w,))).weaknesses
+    assert c.summary == "시즌 OPS .610 6개 구단 중 6위"
+
+
+def test_missing_regular_text():
+    w = replace(WEAK, own_farm=(), rival_first=(), rival_farm=(), has_regular=False)
+    c, = build_diagnosis(SNAP, replace(DIAGNOSIS, weaknesses=(w,))).weaknesses
+    assert {line for _, lines in c.groups for line in lines} == {"비교할 우리 1군 선수가 없습니다"}
+
+
+def test_unreadable_rivals_text():
+    v = build_diagnosis(replace(SNAP, rivals_ok=False), Diagnosis())
+    assert v.empty == "다른 구단의 기록을 올바르게 읽지 못해 진단하지 않습니다"

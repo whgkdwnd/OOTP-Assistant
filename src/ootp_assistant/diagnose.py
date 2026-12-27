@@ -8,6 +8,7 @@ from .store import LeagueRecent
 
 ROLES = ("SP", "RP", "C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "DH")
 REAL, SEASON, SLUMP = "진짜 약점", "시즌 약점", "일시 부진"
+CLUBS = 10
 MIN_CLUBS = 6  # 10개 구단 중 5개 이상의 기록이 부족하면 순위를 매기지 않는다
 
 
@@ -35,6 +36,7 @@ class Weakness:
     own_farm: tuple[Target, ...]
     rival_first: tuple[Target, ...]
     rival_farm: tuple[Target, ...]
+    has_regular: bool = True  # 후보와 비교할 우리 1군 선수가 있다
 
 
 @dataclass(frozen=True)
@@ -52,12 +54,17 @@ class Diagnosis:
     ranked: bool = False  # 순위를 매긴 역할이 하나라도 있다
 
 
+def _share(limit: int, clubs: int) -> int:
+    """10개 구단 기준인 약점·강점 범위를 실제로 순위를 매긴 구단 수에 맞춘다."""
+    return max(1, limit * clubs // CLUBS)
+
+
 def kind(now: int | None, season: int | None, now_clubs: int, season_clubs: int, rules: Rules) -> str | None:
     """최근 순위와 시즌 순위로 약점의 종류를 정한다. 약점이 아니면 None."""
-    weak_season = season is not None and season > season_clubs - rules.weak_clubs
+    weak_season = season is not None and season > season_clubs - _share(rules.weak_clubs, season_clubs)
     if now is None:
         return SEASON if weak_season else None
-    if now <= now_clubs - rules.weak_clubs:
+    if now <= now_clubs - _share(rules.weak_clubs, now_clubs):
         return None
     return REAL if weak_season else SLUMP
 
@@ -81,22 +88,22 @@ def _standings(snap: Snapshot, lines: dict[int, Line], rules: Rules) -> dict[str
     return out
 
 
-def _targets(snap: Snapshot, name: str, scores: dict[int, float], rules: Rules) -> tuple[tuple[Target, ...], ...]:
-    """(우리 2군, 상대 1군, 상대 2군) 보강 후보."""
+def _targets(snap: Snapshot, name: str, scores: dict[int, float], rules: Rules) -> tuple[tuple[Target, ...], ...] | None:
+    """(우리 2군, 상대 1군, 상대 2군) 보강 후보. 비교할 우리 1군 선수가 없으면 None."""
     same = [p for p in snap.players + snap.rivals if p.id in scores and role(p) == name]
     regulars = [p for p in same if p.on_first_team and p.club_id == snap.team_id]
     if not regulars:
-        return (), (), ()
+        return None
     regular = max(regulars, key=lambda p: (sample_size(p.first), -p.id))
 
     def gap(p: Player) -> float:
         return better(regular.first, scores[p.id], scores[regular.id])
 
-    good = [p for p in same if not p.injured and enough(season_line(p), rules.min_pa, rules.min_ip)
-            and gap(p) >= min_gap(p, rules)]
+    proven = [p for p in same if not p.injured and enough(season_line(p), rules.min_pa, rules.min_ip)]
+    good = [p for p in proven if gap(p) >= min_gap(p, rules)]
 
     def target(p: Player) -> Target:
-        first_team = [q for q in same if q.on_first_team and q.club_id == p.club_id]
+        first_team = [q for q in proven if q.on_first_team and q.club_id == p.club_id]
         blocked = not p.on_first_team and any(better(q.first, scores[q.id], scores[p.id]) > 0 for q in first_team)
         return Target(p, gap(p), sum(q in good for q in first_team), blocked)
 
@@ -121,11 +128,13 @@ def diagnose(snap: Snapshot, recent: LeagueRecent | None, rules: Rules) -> Diagn
         r, s = now.get(name), season.get(name)
         found = kind(r and r.rank, s and s.rank, r.clubs if r else 0, s.clubs if s else 0, rules)
         if found:
-            own_farm, rival_first, rival_farm = _targets(snap, name, scores, rules)
+            targets = _targets(snap, name, scores, rules)
+            own_farm, rival_first, rival_farm = targets or ((), (), ())
             if found == SLUMP:  # 트레이드까지 서두를 근거가 약하다
                 rival_first = rival_farm = ()
-            weaknesses.append(Weakness(name, found, r, s, own_farm, rival_first, rival_farm))
-        elif r and r.rank <= rules.strong_clubs:
+            weaknesses.append(Weakness(name, found, r, s, own_farm, rival_first, rival_farm,
+                                       targets is not None))
+        elif r and r.rank <= _share(rules.strong_clubs, r.clubs):
             strengths.append(Strength(name, r, s))
     order = (REAL, SEASON, SLUMP)
     weaknesses.sort(key=lambda w: (order.index(w.kind), -(w.recent or w.season).rank))
