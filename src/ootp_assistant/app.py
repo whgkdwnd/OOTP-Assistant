@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 class Reader(QObject):
     """Poller를 별도 스레드에서 돌린다."""
     done = Signal(object)
+    probed = Signal(str)
 
     def __init__(self, poller: Poller):
         super().__init__()
@@ -40,6 +41,10 @@ class Reader(QObject):
             log.exception("예상하지 못한 오류")
             self.done.emit(GameError("layout", "읽는 중 오류가 났습니다. 기록 폴더의 app.log를 확인해 주세요."))
 
+    @Slot()
+    def probe(self) -> None:
+        self.probed.emit(self.poller.probe())
+
     @Slot(str)
     def name_save(self, name: str) -> None:
         self.poller.name_save(name)
@@ -48,6 +53,7 @@ class Reader(QObject):
 
 class App(QObject):
     ask = Signal(bool)
+    ask_probe = Signal()
 
     def __init__(self, qt: QApplication, folder: Path):
         super().__init__()
@@ -78,6 +84,9 @@ class App(QObject):
         self.reader.moveToThread(self._thread)
         self.ask.connect(self.reader.poll)
         self.reader.done.connect(self._show)
+        self.ask_probe.connect(self.reader.probe)
+        self.reader.probed.connect(self._write_probe)
+        self._probe_file = folder / "읽기확인.txt"
         self.window.name_given.connect(self.reader.name_save)
         self.window.name_given.connect(self._remember_name)
         self.window.opened.connect(self._opened)
@@ -90,6 +99,7 @@ class App(QObject):
         self._menu = QMenu()
         self._menu.addAction("열기", lambda: self.window.isVisible() or self.window.toggle())
         self._menu.addAction("설정 파일 열기", lambda: subprocess.Popen(["notepad.exe", str(self._settings_file)]))
+        self._menu.addAction("읽기 확인 파일 만들기", self.ask_probe.emit)
         self._menu.addAction("종료", self._quit)
         self.tray.setContextMenu(self._menu)
         self.tray.show()
@@ -125,6 +135,15 @@ class App(QObject):
         elif outcome:
             self.window.show_result(outcome)
         self._next.start(SEARCHING_MS if isinstance(outcome, GameError) else CONNECTED_MS)
+
+    @Slot(str)
+    def _write_probe(self, text: str) -> None:
+        try:
+            self._probe_file.write_text(text, encoding="utf-8")
+            subprocess.Popen(["notepad.exe", str(self._probe_file)])
+        except OSError:
+            log.exception("읽기 확인 파일 저장 실패")
+            self.tray.showMessage(NAME, "읽기 확인 파일을 만들지 못했습니다.")
 
     def _remember_name(self, name: str) -> None:
         if not name:

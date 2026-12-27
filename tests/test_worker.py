@@ -207,3 +207,9 @@ def test_keep_days_never_cuts_recent_period(game, tmp_path, keep, recent, expect
         p._link = None
         p.poll()
     assert len(saved_days(p)) == expected
+
+
+def test_poller_writes_probe_or_explains(poller, game):
+    assert "[타자]" in poller.probe()
+    game.running = False
+    assert "실행" in poller.probe()

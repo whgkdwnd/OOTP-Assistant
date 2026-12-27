@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from .config import Rules
 from .diagnose import Diagnosis, diagnose
 from .game.memory import Memory
+from .game.probe import probe_text
 from .game.reader import UNKNOWN_SAVE, GameError, database, read_date, read_snapshot
 from .models import Snapshot
 from .recommend import Report, recommend
@@ -43,6 +44,18 @@ class Poller:
     def pid(self) -> int:
         link = self._link
         return link[2] if link else self._blocked_pid
+
+    def probe(self) -> str:
+        """새로 읽을 값을 게임 화면과 비교하기 위한 글. 읽지 못하면 이유를 돌려준다."""
+        try:
+            if not self._link:
+                self._link = self._open()
+            return probe_text(*self._link[:2])
+        except GameError as e:
+            return e.message
+        except (struct.error, ValueError, OverflowError, StopIteration):
+            log.exception("읽기 확인 실패")
+            return "읽는 중 오류가 났습니다. 잠시 후 다시 해주세요."
 
     def name_save(self, name: str) -> None:
         """세이브 이름을 정한다. 빈 이름이면 다시 묻는다."""

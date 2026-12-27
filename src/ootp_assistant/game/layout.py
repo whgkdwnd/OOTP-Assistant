@@ -62,3 +62,18 @@ PITCHING = {
     "ip": (0x34, "H"), "ha": (0x3A, "H"), "k": (0x3C, "H"), "bb": (0x42, "H"), "er": (0x46, "H"),
     "third": (0x4E, "B"), "g": (0x4F, "B"), "gs": (0x50, "B"),
 }
+
+# --- 아래는 KBO 세이브에서 확인하기 전의 값이다. probe.py만 쓴다. ---
+PLAYER_BATS = 0x7E  # 1 우, 2 좌, 3 양. 다음 바이트가 던지는 손
+PLAYER_FIELDING = 0x14D0
+BAT_RUNS, BAT_SB, BAT_GAMES, BAT_CS, BAT_IBB = 0x3E, 0x44, 0x46, 0x4D, 0x4E
+BAT_UNKNOWN = {0x3C: "H", 0x48: "H", 0x4F: "B", 0x50: "B", 0x53: "B"}  # 병살이 이 중에 있는지 찾는다
+FIELD_TEAM, FIELD_LEAGUE, FIELD_SPLIT, FIELD_POSITION = 0x24, 0x28, 0x2D, 0x2E
+FIELD_GAMES, FIELD_STARTS, FIELD_BYTES = 0x3A, 0x3C, 0x4C
+
+TEAM_SCOUT_REPORTS = 0x3C08  # 선수 ID → 우리 스카우트 보고서 (std::map)
+REPORT_PLAYER = 0x08
+REPORT_FIELDING = 0x48  # 내야 범위·실책·어깨·병살, 외야 범위·실책·어깨, 포수 어깨·블로킹·프레이밍
+REPORT_RUNNING = 0x52  # 스피드, 도루 능력, 도루 시도, 주루
+REPORT_BY_POSITION = 0xA5  # + 포지션 번호
+REPORT_BYTES = 0xD0
