@@ -26,7 +26,7 @@ QPushButton {{ background: {PANEL}; color: {MUTED}; border: none; border-radius:
 #action {{ background: {ACCENT}; color: {TEXT}; }}
 #remove {{ background: transparent; padding: 0; }}
 #remove:hover {{ color: {RED}; }}
-#add {{ background: {TRACK}; }}
+#add, #undo {{ background: {TRACK}; }}
 #plain {{ background: transparent; padding: 0 4px; }}
 QPushButton:hover {{ background: {SELECTED}; color: {TEXT}; }}
 QPushButton:checked {{ background: {ACCENT}; color: {TEXT}; }}

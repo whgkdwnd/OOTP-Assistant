@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from ..config import Rules
 from ..diagnose import CLUBS, SLUMP, Diagnosis, Market, Ranked, Standing, Target, Weakness
+from ..lineup import Lineup, rates, woba
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, enough, role, season_line, trend
 from ..store import Recent
@@ -15,6 +16,7 @@ POSITION_NAMES = {"SP": "선발", "RP": "불펜", "C": "포수", "1B": "1루", "
                   "LF": "좌익", "CF": "중견", "RF": "우익", "DH": "지명"}
 MAX_WATCH = 5
 NONE = "–"
+GAMES = 144  # KBO 정규시즌 경기 수
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,37 @@ class DiagnosisView:
     days: int
     rows: tuple[PositionRow, ...]  # 약점부터 강점 순
     empty: str
+
+
+@dataclass(frozen=True)
+class LineupRow:
+    code: str  # 맡을 자리(영문)
+    slot: int
+    name: str
+    position: str
+    check: bool
+    picked: bool
+    obp: str
+    slg: str
+    woba: str
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BenchPlayer:
+    id: int
+    name: str
+    position: str
+    woba: str
+
+
+@dataclass(frozen=True)
+class LineupView:
+    rows: tuple[LineupRow, ...] = ()
+    runs: str = ""
+    gain: str = ""
+    bench: tuple[BenchPlayer, ...] = ()
+    empty: str = ""
 
 
 def _position(p: Player) -> str:
@@ -325,3 +358,35 @@ def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis, rules: Rules = Rules()
     else:
         empty = "" if diagnosis.ranked else "순위를 매길 기록이 아직 부족합니다"
     return DiagnosisView(diagnosis.days, tuple(rows), empty)
+
+
+def _three(value: float) -> str:
+    return f"{value:.3f}".removeprefix("0")
+
+
+def build_lineup(snap: Snapshot, lineup: Lineup | None, rules: Rules) -> LineupView:
+    if not lineup:
+        return LineupView(empty="타순을 짤 수 있는 1군 야수가 9명보다 적거나, 아직 리그 기록이 없습니다")
+    line = [s.rates for s in lineup.spots]
+
+    def reasons(i: int) -> tuple[str, ...]:
+        s = lineup.spots[i]
+        obp = 1 + sum(r.obp > s.rates.obp for r in line)
+        slg = 1 + sum(r.slg > s.rates.slg for r in line)
+        said = [f"경기당 {s.appearances:.1f}타석, 그때 주자 평균 {s.runners:.2f}명",
+                f"9명 중 출루율 {obp}위 · 장타율 {slg}위"]
+        if s.close:
+            said.append(f"{'·'.join(map(str, s.close))}번과 자리를 바꿔도 득점이 거의 같습니다")
+        if s.check:
+            said.append(f"주 포지션은 {_full_position(s.player)}입니다. 수비가 되는지 확인하세요")
+        if not s.player.first or not enough(s.player.first, 50, 15):
+            said.append("1군 기록이 적어 리그 평균에 가깝게 봤습니다")
+        return tuple(said)
+
+    rows = tuple(LineupRow(s.position, s.slot, s.player.name, POSITION_NAMES[s.position], s.check, s.picked,
+                           _three(s.rates.obp), _three(s.rates.slg), _three(woba(s.rates)), reasons(i))
+                 for i, s in enumerate(lineup.spots))
+    gain = max(0.0, lineup.runs - lineup.by_woba)
+    return LineupView(rows, f"{lineup.runs:.2f}", f"wOBA 순서보다 경기당 +{gain:.2f}점 · {GAMES}경기 +{gain * GAMES:.0f}점",
+                      tuple(BenchPlayer(p.id, p.name, _position(p), _three(woba(rates(p, snap, rules))))
+                            for p in lineup.bench))

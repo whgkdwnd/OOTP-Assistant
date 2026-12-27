@@ -12,10 +12,12 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from builders import batting, down, pitching, player, snapshot, up  # noqa: E402
 from ootp_assistant.config import Rules  # noqa: E402
 from ootp_assistant.diagnose import Diagnosis, Ranked, Standing, Target, Weakness  # noqa: E402
+from ootp_assistant.lineup import solve  # noqa: E402
+from ootp_assistant.models import BattingLine, LeagueTotals, PitchingLine  # noqa: E402
 from ootp_assistant.recommend import recommend  # noqa: E402
 from ootp_assistant.store import Recent  # noqa: E402
 from ootp_assistant.ui.style import font  # noqa: E402
-from ootp_assistant.ui.window import DIAGNOSIS, OverlayWindow  # noqa: E402
+from ootp_assistant.ui.window import DIAGNOSIS, ORDER, OverlayWindow  # noqa: E402
 from ootp_assistant.worker import Result  # noqa: E402
 
 
@@ -66,6 +68,21 @@ def diagnosis():
                      tuple(Ranked(n, s(.75, r), s(.75, q)) for n, r, q in middle))
 
 
+def lineup_team():
+    def bat(pa, bb, s, d, t, hr):
+        return BattingLine(pa=pa, ab=pa - bb, h=s + d + t + hr, d=d, t=t, hr=hr, bb=bb)
+
+    league = LeagueTotals(BattingLine(pa=50000, ab=44000, h=12000, d=2150, t=200, hr=1150, bb=4700, hp=650), PitchingLine())
+    rows = (("김태군", "C", (210, 12, 38, 8, 0, 5)), ("오선우", "1B", (250, 24, 40, 12, 1, 12)),
+            ("김선빈", "2B", (260, 26, 60, 12, 0, 2)), ("김도영", "3B", (280, 34, 48, 18, 3, 19)),
+            ("박찬호", "SS", (285, 28, 62, 11, 2, 2)), ("이우성", "LF", (180, 14, 32, 8, 0, 5)),
+            ("김호령", "CF", (190, 13, 30, 9, 2, 3)), ("나성범", "RF", (240, 26, 38, 13, 0, 13)),
+            ("최형우", "DH", (270, 36, 42, 16, 0, 14)), ("로드리게스 데이비슨", "2B", (90, 6, 15, 3, 0, 3)),
+            ("박정우", "CF", (60, 5, 12, 1, 0, 0)))
+    made = result([player(pos, bat(*n), name=name) for name, pos, n in rows])
+    return replace(made, snap=replace(made.snap, first_league=league, farm_league=league))
+
+
 def early_season(**kw):
     return result([down("1B", 17, .180, name="최태완"), up("1B", 45, 1.050, name="정해원"),
                    pitcher("황동하", 12, 9., 3, 3), pitcher("홍민규", 14 + 2 / 3, 0, 2, 2, False)],
@@ -82,8 +99,9 @@ def main(folder: Path) -> None:
         print(app.platformName(), info.family(), info.styleName(), info.weight(), widths, app.devicePixelRatio())
         assert info.family().startswith("Pretendard") and widths[0] == widths[1], "글꼴이 적용되지 않음"
     for name, shown, tab in (("entry", mid_season(), None), ("diagnosis", mid_season(), DIAGNOSIS),
-                             ("base", mid_season(), DIAGNOSIS), ("added", mid_season(), DIAGNOSIS), ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
+                             ("base", mid_season(), DIAGNOSIS), ("added", mid_season(), DIAGNOSIS), ("lineup", lineup_team(), ORDER), ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
         window = OverlayWindow()
+        window.lineup_wanted.connect(lambda q: window.show_lineup(q, solve(q.snap, q.rules, q.picks)))
         window.show_result(shown)
         if tab:
             window.choose_tab(tab)

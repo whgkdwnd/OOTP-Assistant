@@ -7,9 +7,10 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLayout, QLineEd
 
 from ..diagnose import REAL, SEASON, SLUMP
 from .style import (BODY, FAINT, GRAY, GREEN, LARGE, MUTED, RED, SMALL, TEXT, TRACK, YELLOW, font, label)
-from .view import AddedPlayer, Found, OurPlayer, PlayerLine, PositionRow, SwapCard
+from .view import AddedPlayer, Found, LineupRow, LineupView, OurPlayer, PlayerLine, PositionRow, SwapCard
 
 TRADE_NOTE = "상대 선수는 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
+LINEUP_NOTE = "출루율, 장타율, wOBA는 기록이 적을수록 리그 평균에 가깝게 본 값입니다. 상대 투수의 좌우, 주루, 도루, 병살은 아직 반영하지 않습니다."
 ADJUST_NOTE = "보정 성적은 기록이 적으면 리그 평균에 가깝게, 2군 기록은 낮춰서 본 값입니다."
 TAG_COLORS = {REAL: RED, SEASON: RED, SLUMP: YELLOW, "강점": GREEN}
 
@@ -290,3 +291,54 @@ def position_detail(row: PositionRow, choose: Callable[[int], None], remove: Cal
         column.addSpacing(12)
     if len(row.groups) > 1:
         column.addWidget(label(TRADE_NOTE, SMALL, color=FAINT, wrap=True))
+
+
+def lineup_header() -> QHBoxLayout:
+    return line(label("타순", SMALL, color=FAINT, width=176), None,
+                *(label(text, SMALL, color=FAINT, width=52, right=True) for text in ("출루율", "장타율", "wOBA")),
+                margins=(12, 0, 12, 0))
+
+
+def lineup_row(row: LineupRow) -> ListRow:
+    name = QVBoxLayout()
+    name.setSpacing(0)
+    name.addStretch()
+    name.addWidget(label(row.name, strong=True, width=116))
+    if row.check:
+        name.addWidget(label("포지션 확인", SMALL, color=YELLOW))
+    name.addStretch()
+    return ListRow(line(label(str(row.slot), LARGE, strong=True, color=YELLOW, width=20),
+                        label(row.position, color=MUTED, width=32), name, None, label(row.obp, width=52, right=True),
+                        label(row.slg, width=52, right=True), label(row.woba, strong=True, width=52, right=True),
+                        margins=(12, 0, 12, 0)), 44)
+
+
+def lineup_detail(view: LineupView, row: LineupRow, swap: Callable[[int | None], None], column: QVBoxLayout) -> None:
+    """swap: 이 자리에 넣을 선수를 눌렀을 때 부른다. None이면 자동 선택으로 되돌린다."""
+    column.addLayout(line(label("경기당 기대득점", strong=True), None, label(view.runs, LARGE, strong=True, color=GREEN)))
+    column.addWidget(label(view.gain, SMALL, color=MUTED, wrap=True))
+    column.addSpacing(16)
+    column.addWidget(label(f"{row.slot}번 {row.name} · {row.position}", strong=True, color=YELLOW, wrap=True))
+    for reason in row.reasons:
+        column.addSpacing(4)
+        column.addWidget(label(reason, SMALL, wrap=True))
+    column.addSpacing(16)
+    column.addLayout(line(label("이 자리 선수 바꾸기", SMALL, strong=True, color=MUTED), None,
+                          label("wOBA", SMALL, color=FAINT), margins=(0, 0, 8, 0)))
+    column.addSpacing(4)
+    if row.picked:
+        undo = button("자동 선택으로 되돌리기", SMALL, 28, "undo")
+        undo.clicked.connect(lambda: swap(None))
+        column.addWidget(undo)
+        column.addSpacing(4)
+    if not view.bench:
+        column.addWidget(label("남은 야수가 없습니다", SMALL, color=FAINT))
+    for p in view.bench:
+        choice = ListRow(line(label(p.name, width=116), label(p.position, SMALL, color=FAINT), None,
+                              label(p.woba, width=44, right=True), spacing=4, margins=(8, 0, 8, 0)), 28)
+        choice.setObjectName("base")
+        choice.select(False)
+        choice.clicked.connect(lambda id=p.id: swap(id))
+        column.addWidget(choice)
+    column.addSpacing(16)
+    column.addWidget(label(LINEUP_NOTE, SMALL, color=FAINT, wrap=True))

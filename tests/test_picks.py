@@ -26,3 +26,12 @@ def test_bad_file_and_no_file(tmp_path):
     p = Picks(None)
     p.add("A.lg", "2B", 5)
     assert p.of("A.lg") == {"2B": (5,)}
+
+
+def test_set_replaces_and_clears(tmp_path):
+    file = tmp_path / "added.json"
+    p = Picks(file)
+    p.set("A.lg", "타순 2B", 5); p.set("A.lg", "타순 2B", 7); p.add("A.lg", "2B", 1)
+    assert Picks(file).lineup("A.lg") == {"2B": 7}
+    p.set("A.lg", "타순 2B", None)
+    assert Picks(file).lineup("A.lg") == {} and Picks(file).of("A.lg") == {"2B": (1,)}

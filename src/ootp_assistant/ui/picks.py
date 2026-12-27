@@ -1,10 +1,11 @@
-"""팀 진단에 직접 추가한 선수를 세이브와 포지션별로 기억한다."""
+"""팀 진단에 추가한 선수와 타순에서 바꾼 선수를 세이브와 포지션별로 기억한다."""
 import json
 import logging
 from pathlib import Path
 
 from ..game.reader import UNKNOWN_SAVE
 
+LINEUP = "타순 "  # 타순에서 바꾼 자리의 이름 앞부분
 log = logging.getLogger(__name__)
 
 
@@ -23,7 +24,18 @@ class Picks:
             log.warning("추가한 선수 파일을 읽지 못해 비워둡니다")
 
     def of(self, save: str) -> dict[str, tuple[int, ...]]:
-        return {role: tuple(ids) for role, ids in self._data.get(save, {}).items() if ids}
+        return {role: tuple(ids) for role, ids in self._data.get(save, {}).items()
+                if ids and not role.startswith(LINEUP)}
+
+    def lineup(self, save: str) -> dict[str, int]:
+        """타순에서 사용자가 고른 {자리: 선수}."""
+        return {role.removeprefix(LINEUP): ids[0] for role, ids in self._data.get(save, {}).items()
+                if ids and role.startswith(LINEUP)}
+
+    def set(self, save: str, role: str, player: int | None) -> None:
+        """한 자리에 한 명만 둔다. None이면 비운다."""
+        self._data.setdefault(save, {})[role] = [] if player is None else [player]
+        self._write()
 
     def add(self, save: str, role: str, player: int) -> None:
         ids = self._data.setdefault(save, {}).setdefault(role, [])

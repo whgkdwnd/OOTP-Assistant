@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QStyle, QSystemT
 from .config import load_settings
 from .game.process import open_game
 from .game.reader import GameError
+from .lineup import solve
 from .store import Store
 from .ui import placement
 from .ui.hotkey import FocusHotkey, WindowsDesktop, vk_code
@@ -49,6 +50,20 @@ class Reader(QObject):
     def name_save(self, name: str) -> None:
         self.poller.name_save(name)
         self.poll(True)
+
+
+class Solver(QObject):
+    """타순을 별도 스레드에서 계산해 창과 읽기를 멈추지 않게 한다."""
+    done = Signal(object, object)
+
+    @Slot(object)
+    def solve(self, request) -> None:
+        try:
+            lineup = solve(request.snap, request.rules, request.picks)
+        except Exception:
+            log.exception("타순 계산 실패")
+            lineup = None
+        self.done.emit(request, lineup)
 
 
 class App(QObject):
@@ -93,6 +108,13 @@ class App(QObject):
         self.window.closed.connect(lambda: placement.save(self._place_file, self.window))
         self.window.closed.connect(lambda: self.desktop.focus_game(self.poller.pid))
         self._thread.start()
+
+        self._solver_thread = QThread()
+        self.solver = Solver()
+        self.solver.moveToThread(self._solver_thread)
+        self.window.lineup_wanted.connect(self.solver.solve)
+        self.solver.done.connect(self.window.show_lineup)
+        self._solver_thread.start()
 
         self.tray = QSystemTrayIcon(qt.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
         self.tray.setToolTip(NAME)
@@ -157,8 +179,9 @@ class App(QObject):
         placement.save(self._place_file, self.window)
         self._ticker.stop()
         self._next.stop()
-        self._thread.quit()
-        self._thread.wait(5000)
+        for thread in (self._thread, self._solver_thread):
+            thread.quit()
+            thread.wait(5000)
         self.tray.hide()
         self._qt.quit()
 

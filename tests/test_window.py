@@ -377,3 +377,72 @@ def test_search_works_while_hangul_is_being_composed(qapp):
     box.button.click()
     qapp.sendEvent(box.field, QInputMethodEvent("상", []))
     assert len(box.results()) == 1
+
+
+def lineup_window():
+    from dataclasses import replace
+    from ootp_assistant.lineup import solve
+    from test_lineup_view import team
+    w = OverlayWindow()
+    asked = []
+    w.lineup_wanted.connect(asked.append)
+    result = replace(make_result(), snap=team())
+
+    def answer(request):
+        w.show_lineup(request, solve(request.snap, request.rules, request.picks))
+    return w, asked, result, answer
+
+
+def test_lineup_is_calculated_only_when_tab_is_open(qapp):
+    w, asked, result, answer = lineup_window()
+    w.show_result(result)
+    assert asked == []
+    w.choose_tab("타순")
+    assert len(asked) == 1 and "계산" in list_text(w)
+    w.choose_tab("팀 진단"); w.choose_tab("타순")
+    assert len(asked) == 1  # 계산 중에 다시 묻지 않는다
+    answer(asked[0])
+    assert "최강타" in list_text(w) and "경기당 기대득점" in detail_text(w)
+    w.show_result(result)
+    assert len(asked) == 1 and "최강타" in list_text(w)  # 선수가 그대로면 다시 계산하지 않는다
+
+
+def test_late_lineup_answers_are_ignored(qapp):
+    from dataclasses import replace
+    from ootp_assistant.game.reader import GameError
+    w, asked, result, answer = lineup_window()
+    w.show_result(result)
+    w.choose_tab("타순")
+    changed = replace(result, snap=replace(result.snap, players=result.snap.players[:-1]))
+    w.show_result(changed)
+    assert len(asked) == 2
+    answer(asked[0])
+    assert "최강타" not in list_text(w)
+    w.show_error(GameError("not_running", "꺼짐"))
+    answer(asked[1])
+    assert w.content.isHidden() and list_text(w) == ""
+
+
+def test_swap_player_and_undo(qapp):
+    w, asked, result, answer = lineup_window()
+    w.show_result(result)
+    w.choose_tab("타순")
+    answer(asked[-1])
+    second = next(i for i, r in enumerate(w.rows()) if "2루" in texts(r))
+    QTest.mouseClick(w.rows()[second], Qt.MouseButton.LeftButton)
+    QTest.mouseClick(w.base_rows()[0], Qt.MouseButton.LeftButton)
+    assert set(asked[-1].picks) == {"2B"}
+    answer(asked[-1])
+    assert "벤치" in list_text(w) and "포지션 확인" in list_text(w)
+    assert "벤치" in detail_text(w)  # 바꾼 자리를 계속 보여준다
+    w.undo_button().click()
+    assert asked[-1].picks == {}
+
+
+def test_immediate_lineup_answer_is_drawn_once(qapp):
+    w, asked, result, answer = lineup_window()
+    w.lineup_wanted.connect(answer)
+    w.show_result(result)
+    w.choose_tab("타순")
+    assert len(w.rows()) == 9
+    assert detail_text(w).count("경기당 기대득점") == 1
