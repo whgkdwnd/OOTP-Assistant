@@ -12,6 +12,7 @@ from .view import GROUPS, SwapCard, WeaknessCard, build_diagnosis, build_view
 ASK_NAME = "최근 성적을 쌓으려면 이 세이브의 이름을 정해주세요. 같은 세이브에는 항상 같은 이름을 쓰세요."
 ENTRY, DIAGNOSIS = "엔트리 점검", "팀 진단"
 TRADE_NOTE = "살펴볼 선수 · 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
+COLUMNS = (64, 16, 140, 72, 80, 96)  # 포지션, 화살표, 선수, 타석·이닝, 시즌, 최근. 남는 폭은 성적 차이
 STYLE = """
 OverlayWindow { background: #14181f; border: 1px solid #3a4454; }
 QWidget { color: #e8ecf2; font-family: "Malgun Gothic", "Apple SD Gothic Neo"; font-size: 14px; }
@@ -22,6 +23,12 @@ QScrollArea, #body { background: transparent; border: none; }
 #position { color: #ffd166; font-weight: bold; }
 #down { color: #ff8f8f; }
 #up { color: #7ddc9a; }
+#name { font-size: 15px; font-weight: bold; }
+#gap { color: #7ddc9a; font-size: 22px; font-weight: bold; }
+#dim { background: #181d25; border-radius: 6px; }
+#dim QLabel { color: #9aa7b8; }
+#dim #gap { font-size: 17px; }
+#now { font-size: 15px; font-weight: bold; padding-top: 6px; }
 #small { color: #9aa7b8; font-size: 12px; }
 QPushButton { background: #262f3c; border: none; border-radius: 4px; padding: 6px 14px; }
 #tab { font-weight: bold; padding: 8px 18px; }
@@ -37,17 +44,46 @@ def _label(text: str, name: str = "") -> QLabel:
     return label
 
 
-def _card(card: SwapCard) -> QFrame:
-    frame = QFrame(objectName="card")
-    row = QHBoxLayout(frame)
-    position = _label(card.position, "position")
-    position.setFixedWidth(64)
-    row.addWidget(position)
-    lines = QVBoxLayout()
-    lines.setSpacing(3)
-    for text, name in ((card.down, "down"), (card.up, "up"), (card.detail, "small")):
-        lines.addWidget(_label(text, name))
-    row.addLayout(lines, 1)
+def _row_grid(frame: QFrame) -> QGridLayout:
+    """제목 줄과 모든 카드가 같은 열 너비를 쓰게 한다."""
+    grid = QGridLayout(frame)
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(4)
+    grid.setColumnStretch(len(COLUMNS), 1)
+    return grid
+
+
+def _cell(grid: QGridLayout, row: int, column: int, text: str, name: str = "", rows: int = 1) -> None:
+    label = _label(text, name)
+    right = column in (3, 4, len(COLUMNS))
+    label.setAlignment((Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft)
+                       | Qt.AlignmentFlag.AlignVCenter)
+    if column < len(COLUMNS):
+        label.setFixedWidth(COLUMNS[column])
+    grid.addWidget(label, row, column, rows, 1)
+
+
+def _header(period: str) -> QFrame:
+    frame = QFrame()
+    grid = _row_grid(frame)
+    grid.setContentsMargins(12, 0, 12, 0)
+    for column, text in enumerate(("", "", "선수", "타석·이닝", "시즌", period, "보정 성적 차이")):
+        _cell(grid, 0, column, text, "small")
+    return frame
+
+
+def _card(card: SwapCard, certain: bool) -> QFrame:
+    frame = QFrame(objectName="card" if certain else "dim")
+    grid = _row_grid(frame)
+    grid.setContentsMargins(12, 8, 12, 8)
+    _cell(grid, 0, 0, card.position, "position", rows=2)
+    for i, (player, arrow, name) in enumerate(((card.down, "↓", "down"), (card.up, "↑", "up"))):
+        for column, (text, style) in enumerate(((arrow, name), (player.name, "name"), (player.amount, ""),
+                                                (player.season, ""), (player.recent, "")), 1):
+            _cell(grid, i, column, text, style)
+    _cell(grid, 0, len(COLUMNS), card.gap, "gap", rows=2)
+    if card.note:
+        grid.addWidget(_label(card.note, "small"), 2, 2, 1, len(COLUMNS) - 1)
     return frame
 
 
@@ -220,13 +256,23 @@ class OverlayWindow(QWidget):
 
     def _add_entry(self, rows: QVBoxLayout, r: Result) -> None:
         view = build_view(r.snap, r.report, r.recents, r.demoted, self._rules, self._group)
-        self._swap_count = len(view.swaps)
+        self._swap_count = len(view.now) + len(view.later)
         self.title.setText(view.title)
-        rows.addWidget(_label("추천 교체", "section"))
-        for card in view.swaps:
-            rows.addWidget(_card(card))
+        if view.collecting and not r.needs_name:
+            rows.addWidget(_label("최근 성적은 수집 중입니다. 며칠 진행하면 채워집니다.", "small"))
+        rows.addWidget(_label("지금 교체", "now"))
         if view.empty:
             rows.addWidget(_label(view.empty))
+        if view.now:
+            rows.addWidget(_header(view.period))
+        for card in view.now:
+            rows.addWidget(_card(card, certain=True))
+        if view.later:
+            rows.addWidget(_label("더 지켜보기 (아직 기록이 적음)", "section"))
+            if not view.now:
+                rows.addWidget(_header(view.period))
+        for card in view.later:
+            rows.addWidget(_card(card, certain=False))
         for heading, lines in (("주의 (시즌은 양호, 최근 부진)", view.cautions),
                                ("2군 관찰 (성적은 좋지만 표본 부족)", view.watch)):
             if lines:

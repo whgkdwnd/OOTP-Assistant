@@ -18,17 +18,29 @@ MAX_WATCH = 5
 
 
 @dataclass(frozen=True)
+class Row:
+    name: str
+    amount: str  # 타석 또는 이닝
+    season: str
+    recent: str
+
+
+@dataclass(frozen=True)
 class SwapCard:
     position: str
-    down: str
-    up: str
-    detail: str
+    down: Row
+    up: Row
+    gap: str
+    note: str
 
 
 @dataclass(frozen=True)
 class View:
     title: str
-    swaps: tuple[SwapCard, ...]
+    period: str  # 최근 성적 열의 제목
+    collecting: bool  # 최근 성적이 아직 하나도 없다
+    now: tuple[SwapCard, ...]
+    later: tuple[SwapCard, ...]  # 기록이 적어 아직 믿기 어려운 추천
     cautions: tuple[str, ...]
     watch: tuple[str, ...]
     empty: str
@@ -61,20 +73,22 @@ def _rate(line: Line) -> str:
     return "OPS -" if line.ops is None else "OPS " + f"{line.ops:.3f}".removeprefix("0")
 
 
+def _amount(line: Line) -> str:
+    return f"{line.outs // 3}.{line.outs % 3}이닝" if isinstance(line, PitchingLine) else f"{line.pa}타석"
+
+
 def _season(line: Line) -> str:
-    if isinstance(line, PitchingLine):
-        return f"{line.outs // 3}.{line.outs % 3}이닝 {_rate(line)}"
-    return f"{line.pa}타석 {_rate(line)}"
+    return f"{_amount(line)} {_rate(line)}"
 
 
 def _recent(p: Player, recent: Recent | None, rules: Rules) -> str:
     if not recent:
-        return "최근 수집 중"
+        return "–"
     played = recent.line.g if isinstance(recent.line, PitchingLine) else recent.line.pa
     if not played:
-        return f"최근 {recent.days}일 출전 없음"
+        return "출전 없음"
     arrow = {1: " ▲", 0: "", -1: " ▼"}[trend(p, recent, rules)]
-    return f"최근 {recent.days}일 {_rate(recent.line)}{arrow}"
+    return f"{_rate(recent.line)}{arrow}"
 
 
 def build_view(snap: Snapshot, report: Report, recents: dict[int, Recent], demoted: dict[int, int],
@@ -84,30 +98,49 @@ def build_view(snap: Snapshot, report: Report, recents: dict[int, Recent], demot
     def shown(p: Player) -> bool:
         return roles is None or role(p) in roles
 
+    days = next((r.days for r in recents.values()), 0)
+    period = f"최근 {days}일" if days else "최근"
+
     def text(p: Player) -> str:
-        parts = [f"{p.name}  {_season(season_line(p))}", _recent(p, recents.get(p.id), rules)]
+        parts = [f"{_position(p)} {p.name}", _season(season_line(p))]
+        if p.id in recents:
+            parts.append(f"{period} {_recent(p, recents[p.id], rules)}")
         if p.id in demoted:
             parts.append(f"{demoted[p.id]}일 전 내려감")
         return "  ".join(parts)
 
+    def row(p: Player) -> Row:
+        line = season_line(p)
+        return Row(p.name, _amount(line), _rate(line), _recent(p, recents.get(p.id), rules))
+
     def card(s: Swap) -> SwapCard:
-        gap = f"보정 ERA -{s.gap:.2f}" if s.down.position == 1 else "보정 OPS +" + f"{s.gap:.3f}".removeprefix("0")
-        notes = [note for on, note in ((s.small_sample, "표본 적음"), (s.check_position, "포지션 확인 필요")) if on]
-        detail = [f"차이: {gap}"] + ([f"주의: {', '.join(notes)}"] if notes else [])
+        gap = f"ERA -{s.gap:.2f}" if s.down.position == 1 else "OPS +" + f"{s.gap:.3f}".removeprefix("0")
+        notes = ["주의: 포지션 확인 필요"] if s.check_position else []
+        if s.up.id in demoted:
+            notes.append(f"{s.up.name} {demoted[s.up.id]}일 전 내려감")
         others = [f"{p.name} {where} {_season(line)}"
                   for p, where, line in ((s.down, "2군", s.down.farm), (s.up, "1군", s.up.first)) if line]
         if others:
-            detail.append(f"참고: {', '.join(others)}")
+            notes.append(f"참고: {', '.join(others)}")
         position = f"{_position(s.up)}→{_position(s.down)}" if s.check_position else _position(s.down)
-        return SwapCard(position, f"↓ {text(s.down)}", f"↑ {text(s.up)}", " · ".join(detail))
+        return SwapCard(position, row(s.down), row(s.up), gap, " · ".join(notes))
 
-    swaps = tuple(card(s) for s in report.swaps if shown(s.down))[:rules.max_swaps]
+    # 기록이 충분한 추천부터 채워, 표본이 적은 추천에 밀려 사라지지 않게 한다
+    swaps = sorted((s for s in report.swaps if shown(s.down)), key=lambda s: s.small_sample)[:rules.max_swaps]
+    now = tuple(card(s) for s in swaps if not s.small_sample)
+    later = tuple(card(s) for s in swaps if s.small_sample)
+    if now:
+        empty = ""
+    elif later:
+        empty = "아직 확실한 교체는 없습니다. 아래 선수는 기록이 더 쌓이면 다시 보세요."
+    else:
+        empty = "지금 바꿀 만한 선수가 없습니다"
     active = sum(p.on_first_team and p.active for p in snap.players)
     return View(
-        title=f"{snap.team_name} 엔트리 점검 · {snap.date} · 1군 {active}명", swaps=swaps,
-        cautions=tuple(f"{_position(p)} {text(p)}" for p in report.cautions if shown(p)),
-        watch=tuple(f"{_position(p)} {text(p)}" for p in report.watch if shown(p))[:MAX_WATCH],
-        empty="" if swaps else "지금 바꿀 만한 선수가 없습니다")
+        title=f"{snap.team_name} 엔트리 점검 · {snap.date} · 1군 {active}명",
+        period=period, collecting=not recents, now=now, later=later,
+        cautions=tuple(text(p) for p in report.cautions if shown(p)),
+        watch=tuple(text(p) for p in report.watch if shown(p))[:MAX_WATCH], empty=empty)
 
 
 def _ranks(recent: Standing | None, season: Standing | None) -> str:

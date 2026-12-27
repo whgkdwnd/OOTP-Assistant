@@ -104,14 +104,14 @@ def body_text(w):
 def test_tab_switch_hides_position_filters(qapp):
     w = OverlayWindow()
     w.show_result(diagnosed())
-    assert not w.filter_bar.isHidden() and "추천 교체" in body_text(w)
+    assert not w.filter_bar.isHidden() and "지금 교체" in body_text(w)
     w.choose_tab("팀 진단")
     assert w.filter_bar.isHidden() and "팀 진단" in w.title.text()
     text = body_text(w)
-    assert "진짜 약점" in text and "추천 교체" not in text
+    assert "진짜 약점" in text and "지금 교체" not in text
     assert "살펴볼 선수 · 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다." in text
     w.choose_tab("엔트리 점검")
-    assert not w.filter_bar.isHidden() and "추천 교체" in body_text(w)
+    assert not w.filter_bar.isHidden() and "지금 교체" in body_text(w)
 
 
 def test_tab_is_kept_after_reopen_and_new_result(qapp):
@@ -132,3 +132,26 @@ def test_error_clears_both_tabs(qapp):
     for tab in ("팀 진단", "엔트리 점검", "팀 진단"):
         w.choose_tab(tab)
         assert body_text(w) == "" and not w.message.isHidden()
+
+
+def test_collecting_notice_is_shown_once_and_not_while_asking_name(qapp):
+    w = OverlayWindow()
+    w.show_result(make_result())
+    assert body_text(w).count("수집 중") == 1
+    w.show_result(make_result(needs_name=True))
+    assert "수집 중" not in body_text(w)  # 이름을 정해야 쌓이므로 기다리라는 안내는 틀리다
+
+
+def test_entry_columns_fit_without_horizontal_scroll(qapp):
+    from builders import down, snapshot, up
+    from dataclasses import replace
+    from ootp_assistant.config import Rules
+    from ootp_assistant.recommend import recommend
+    snap = snapshot(down("2B", 200, .400, name="로드리게스 데이비슨"), up("SS", 200, 1.400, name="페르난데스 곤살레스"))
+    w = OverlayWindow()
+    w.show_result(replace(make_result(), snap=snap, report=recommend(snap, {}, Rules())))
+    w.show()
+    qapp.processEvents()
+    body = w._scroll.widget()
+    assert w.visible_swaps() == 1
+    assert body.minimumSizeHint().width() <= w._scroll.viewport().width()
