@@ -25,6 +25,9 @@ class BattingLine(_Addable):
     k: int = 0
     hp: int = 0
     sf: int = 0
+    sb: int = 0
+    cs: int = 0
+    gdp: int = 0  # 병살타
 
     @property
     def ops(self) -> float | None:

@@ -75,3 +75,12 @@ def test_platoon_and_other_position_reasons():
 
 def test_no_lineup_message():
     assert "9명" in build_lineup(team(), None, RULES).empty
+
+
+def test_running_record_is_shown():
+    s = team()
+    s = replace(s, players=tuple(replace(p, first=replace(p.first, sb=5, cs=1, gdp=3)) if p.name == "CF" else p
+                                 for p in s.players))
+    v = build_lineup(s, solve(s, RULES, {}), RULES)
+    assert "올해 도루 5 · 도루 실패 1 · 병살 3" in next(r for r in v.rows if r.name == "CF").reasons
+    assert not any("도루" in x for x in next(r for r in v.rows if r.name == "LF").reasons)

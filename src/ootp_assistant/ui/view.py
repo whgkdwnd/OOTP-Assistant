@@ -397,6 +397,9 @@ def build_lineup(snap: Snapshot, lineup: Lineup | None, rules: Rules) -> LineupV
                 f"9명 중 출루율 {obp}위 · 장타율 {slg}위"]
         if s.close:
             said.append(f"{'·'.join(map(str, s.close))}번과 자리를 바꿔도 득점이 거의 같습니다")
+        ran = s.player.first
+        if ran and (ran.sb or ran.cs or ran.gdp):
+            said.append(f"올해 도루 {ran.sb} · 도루 실패 {ran.cs} · 병살 {ran.gdp}")
         started = starts_at(s.player, s.position)
         if s.check:
             said.append(f"주 포지션은 {_full_position(s.player)}입니다. 수비가 되는지 확인하세요")

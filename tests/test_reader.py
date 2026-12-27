@@ -203,3 +203,9 @@ def test_reads_scouted_tools(game):
     assert (t.contact, t.power, t.speed) == (402, 370, 58)
     assert (t.infield, t.infield_arm, t.outfield, t.outfield_arm, t.catcher, t.catcher_arm) == (100, 93, 119, 104, 4, 1)
     assert next(p for p in s.players if p.id != 5).tools is None
+
+
+def test_reads_steals_and_double_plays(game):
+    game.add_player(5, 1, 7, "박", "재현", active=1, stats=[bat(2026, 1, 221, pa=62, ab=56, h=14, sb=2, cs=1, gdp=2)])
+    line = next(p for p in read_snapshot(*game.build()).players if p.id == 5).first
+    assert (line.sb, line.cs, line.gdp) == (2, 1, 2)

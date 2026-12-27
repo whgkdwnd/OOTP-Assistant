@@ -11,7 +11,7 @@ from .style import (BLUE, BODY, FAINT, GRAY, GREEN, LARGE, MUTED, ORANGE, RED, S
 from .view import AddedPlayer, Comparison, Found, LineupRow, LineupView, OurPlayer, PlayerLine, PositionRow, SwapCard
 
 TRADE_NOTE = "상대 선수는 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
-LINEUP_NOTE = "출루율, 장타율, wOBA는 기록이 적을수록 리그 평균에 가깝게 본 값입니다. 좌우 상성은 MLB 평균(The Book, FanGraphs)을 바탕으로 봅니다. 주루, 도루, 병살은 아직 반영하지 않습니다."
+LINEUP_NOTE = "출루율, 장타율, wOBA는 기록이 적을수록 리그 평균에 가깝게 본 값입니다. 좌우 상성은 MLB 평균(The Book, FanGraphs)을 바탕으로 봅니다. 도루와 병살은 반영하고, 선수별 주루 속도는 아직 반영하지 않습니다."
 ADJUST_NOTE = "보정 성적은 기록이 적으면 리그 평균에 가깝게, 2군 기록은 낮춰서 본 값입니다."
 TAG_COLORS = {REAL: RED, SEASON: RED, SLUMP: YELLOW, "강점": GREEN}
 

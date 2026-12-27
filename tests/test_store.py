@@ -180,3 +180,9 @@ def test_rivals_do_not_change_recent_or_demoted_days(store):
     now = snap(17, 18, on_first=False, rivals=(rival(12, on_first=False),))
     assert store.demoted_days(now) == {1: 12}
     assert 50 not in store.recent(now)
+
+
+def test_history_without_new_stats_still_works(store):
+    store.record(snap(3, 18))
+    store._db.execute("UPDATE history SET first = '{\"pa\": 18, \"ab\": 18}'")
+    assert store.recent(snap(17, 60))[1].line.pa == 42

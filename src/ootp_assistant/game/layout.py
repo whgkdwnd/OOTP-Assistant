@@ -58,6 +58,7 @@ REGULAR_SEASON, VS_LEFT, VS_RIGHT = 1, 2, 3  # 2와 3을 더하면 1과 같다
 BATTING = {
     "ab": (0x34, "H"), "h": (0x36, "H"), "k": (0x38, "H"), "pa": (0x3A, "H"), "bb": (0x42, "H"),
     "d": (0x4A, "B"), "t": (0x4B, "B"), "hr": (0x4C, "B"), "sf": (0x51, "B"), "hp": (0x52, "B"),
+    "sb": (0x44, "H"), "cs": (0x4D, "B"), "gdp": (0x4F, "B"),
 }
 # 이닝은 정수 부분(ip)과 남은 아웃(third)으로 나뉘어 있다.
 PITCHING = {
@@ -65,8 +66,7 @@ PITCHING = {
     "third": (0x4E, "B"), "g": (0x4F, "B"), "gs": (0x50, "B"),
 }
 
-# --- 아래는 KBO 세이브(2026-04-18)의 읽기 확인 파일로 값이 그럴듯함을 본 것이다. ---
-# 도루, 병살 기록은 게임 화면과 비교하기 전이라 probe.py만 쓴다.
+# --- 아래는 KBO 세이브(2026-04-18)의 읽기 확인 파일로 확인했다. 도루와 병살은 사용자가 게임 화면과 비교했다. ---
 BAT_RUNS, BAT_SB, BAT_GAMES, BAT_CS, BAT_IBB = 0x3E, 0x44, 0x46, 0x4D, 0x4E
 BAT_UNKNOWN = {0x3C: "H", 0x48: "H", 0x4F: "B", 0x50: "B", 0x53: "B"}  # 4F는 병살, 50은 희생번트, 3C는 상대한 공, 48은 선발로 보인다
 FIELD_TEAM, FIELD_LEAGUE, FIELD_SPLIT, FIELD_POSITION = 0x24, 0x28, 0x2D, 0x2E

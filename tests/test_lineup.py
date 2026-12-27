@@ -6,16 +6,16 @@ import pytest
 
 from builders import player, snapshot
 from ootp_assistant.config import Rules
-from ootp_assistant.lineup import Rates, best_order, expected_runs, pick_nine, rates, solve, traffic, woba
+from ootp_assistant.lineup import Batter, Rates, best_order, expected_runs, pick_nine, profile, rates, solve, traffic, woba
 from ootp_assistant.models import BattingLine, LeagueTotals, PitchingLine
 
 RULES = Rules()
-OUT = Rates(0, 0, 0, 0, 0, 0)
+OUT = Batter(Rates(0, 0, 0, 0, 0, 0))
 LEAGUE = BattingLine(pa=10000, ab=8800, h=2400, d=430, t=40, hr=230, bb=950, k=1800, hp=130, sf=70)
 
 
 def hitter(bb=.09, hp=.01, s=.16, d=.045, t=.004, hr=.02):
-    return Rates(bb, hp, s, d, t, hr)
+    return Batter(Rates(bb, hp, s, d, t, hr))
 
 
 def line(pa, bb=0, s=0, d=0, t=0, hr=0, hp=0):
@@ -39,20 +39,20 @@ def test_nobody_reaches_base_means_no_runs():
 
 def test_home_run_or_out_lineup_matches_closed_form():
     p = .1  # 홈런 아니면 아웃: 이닝당 3*p/(1-p)점
-    assert expected_runs([Rates(0, 0, 0, 0, 0, p)] * 9) == pytest.approx(27 * p / (1 - p), rel=1e-4)
+    assert expected_runs([Batter(Rates(0, 0, 0, 0, 0, p))] * 9) == pytest.approx(27 * p / (1 - p), rel=1e-4)
 
 
 def test_walk_or_out_lineup_matches_closed_form():
     p = .3  # 볼넷만 있으면 이닝의 네 번째 출루부터 1점씩
     from math import comb
     inning = sum((n - 3) * comb(n + 2, 2) * p**n * (1 - p)**3 for n in range(4, 200))
-    assert expected_runs([Rates(p, 0, 0, 0, 0, 0)] * 9) == pytest.approx(9 * inning, rel=1e-4)
+    assert expected_runs([Batter(Rates(p, 0, 0, 0, 0, 0))] * 9) == pytest.approx(9 * inning, rel=1e-4)
 
 
 def test_single_scores_runner_from_second():
-    order = [Rates(0, 0, 0, 1, 0, 0), Rates(0, 0, 1, 0, 0, 0)] + [OUT] * 7
-    # 1회: 2루타, 단타(1점), 아웃 3개. 이후 3이닝마다 아웃 7개로 한 바퀴를 돈다
-    assert expected_runs(order) == pytest.approx(4, abs=.01)
+    order = [Batter(Rates(0, 0, 0, 1, 0, 0)), Batter(Rates(0, 0, 1, 0, 0, 0))] + [OUT] * 7
+    # 1회: 2루타, 단타(61%로 1점), 아웃 3개. 이후 3이닝마다 아웃 7개로 한 바퀴를 돈다
+    assert expected_runs(order) == pytest.approx(4 * .61, abs=.001)
 
 
 def test_best_order_matches_full_search_for_few_kinds():
@@ -197,3 +197,55 @@ def test_solve_against_left_changes_values():
     s = snap(*team)
     left, right = solve(s, RULES, {}, "L"), solve(s, RULES, {}, "R")
     assert left.against == "L" and left.runs != right.runs
+
+
+WALK, SINGLE = Rates(1, 0, 0, 0, 0, 0), Rates(0, 0, 1, 0, 0, 0)
+
+
+def nine_of(*first):
+    return [*first] + [OUT] * (9 - len(first))
+
+
+def test_sure_steal_scores_on_single():
+    # 볼넷 뒤 도루에 성공하면 단타에 61%로 득점한다. 1번 타자는 1·3·5·8회에 나온다
+    order = nine_of(Batter(WALK, steal=1, success=1), Batter(SINGLE))
+    assert expected_runs(order) == pytest.approx(4 * .61, abs=.001)
+    assert expected_runs(nine_of(Batter(WALK), Batter(SINGLE))) == 0
+
+
+def test_caught_stealing_costs_an_out():
+    free, caught = Batter(Rates(.3, 0, 0, 0, 0, .1)), Batter(Rates(.3, 0, 0, 0, 0, .1), steal=1, success=0)
+    # 볼넷이 곧 아웃이 되므로 홈런 아니면 아웃인 타선과 같다. 단, 2루가 비어 있을 때만 뛰므로 늘 1루에서 잡힌다
+    assert expected_runs([caught] * 9) == pytest.approx(27 * .1 / .9, rel=1e-3)
+    assert expected_runs([free] * 9) > expected_runs([caught] * 9)
+
+
+def test_double_play_ends_inning_only_with_runner_on_first():
+    bases = Rates(.3, 0, .1, 0, 0, .05)
+    never, always = [Batter(bases)] * 9, [Batter(bases, gdp=1)] * 9
+    assert expected_runs(always) < expected_runs(never)
+    solo = [Batter(Rates(0, 0, 0, 0, 0, .1), gdp=1)] * 9  # 1루 주자가 없으면 병살도 없다
+    assert expected_runs(solo) == pytest.approx(27 * .1 / .9, rel=1e-4)
+
+
+def running(pa=100, **kw):
+    base = line(pa, bb=pa // 10, s=pa // 5)
+    return replace(player("LF", base), first=replace(base, **kw))
+
+
+def test_steal_and_double_play_records_are_regressed():
+    league = replace(LEAGUE, sb=130, cs=50, gdp=200)
+    p = running(sb=10, cs=2, gdp=0)
+    b = profile(p, snap(p, league=league), RULES)
+    on_first = LEAGUE.bb + LEAGUE.hp + LEAGUE.h - LEAGUE.d - LEAGUE.t - LEAGUE.hr
+    plain = profile(running(), snap(p, league=league), RULES)
+    assert b.steal > plain.steal > 0
+    assert b.success == pytest.approx((10 + 94 * 130 / 180) / (12 + 94))
+    # 1루에 30번 나가 12번 시도했다: (12 + 39 * 리그 시도율) / (30 + 39)
+    assert b.steal / plain.steal == pytest.approx((12 + 39 * 180 / on_first) / (39 * 180 / on_first), rel=1e-6)
+    assert b.gdp == plain.gdp and 0 < b.gdp < .5
+
+
+def test_no_league_steals_means_no_attempts():
+    b = profile(running(), snap(running()), RULES)
+    assert (b.steal, b.gdp) == (0, 0)
