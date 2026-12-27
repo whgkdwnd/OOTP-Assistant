@@ -1,7 +1,7 @@
 name: windows
 on:
   push:
-    branches: ["feat/**"]
+    branches: [main, "feat/**"]
   workflow_dispatch:
 permissions:
   contents: read
