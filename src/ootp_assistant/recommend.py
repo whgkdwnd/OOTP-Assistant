@@ -18,6 +18,8 @@ class Swap:
     gap: float  # 보정 OPS 또는 보정 ERA가 좋아지는 양
     check_position: bool
     small_sample: bool
+    down_score: float  # 보정 OPS 또는 보정 ERA
+    up_score: float
 
 
 @dataclass(frozen=True)
@@ -120,7 +122,7 @@ def recommend(snap: Snapshot, recents: dict[int, Recent], rules: Rules) -> Repor
             if gap >= min_gap(d, rules) and d.id not in used and u.id not in used:
                 used |= {d.id, u.id}
                 small = not (enough(d.first, SMALL_PA, SMALL_IP) and enough(u.farm, SMALL_PA, SMALL_IP))
-                found.append(Swap(d, u, gap, check, small))
+                found.append(Swap(d, u, gap, check, small, scores[d.id], scores[u.id]))
         return found
 
     used: set[int] = set()

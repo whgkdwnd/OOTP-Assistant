@@ -92,26 +92,34 @@ def test_shows_name_warning(qapp):
 
 def diagnosed():
     from dataclasses import replace
-    from test_diagnosis_view import DIAGNOSIS
-    return replace(make_result(), diagnosis=DIAGNOSIS)
+    from test_diagnosis_view import DIAGNOSIS, SNAP
+    r = make_result()
+    return replace(r, snap=replace(r.snap, clubs=SNAP.clubs), diagnosis=DIAGNOSIS)
 
 
-def body_text(w):
+def texts(widget):
     from PySide6.QtWidgets import QLabel
-    return "\n".join(label.text() for label in w._scroll.widget().findChildren(QLabel))
+    return "\n".join(label.text() for label in widget.findChildren(QLabel))
+
+
+def list_text(w):
+    return texts(w.list_area.widget())
+
+
+def detail_text(w):
+    return texts(w.detail_area.widget())
 
 
 def test_tab_switch_hides_position_filters(qapp):
     w = OverlayWindow()
     w.show_result(diagnosed())
-    assert not w.filter_bar.isHidden() and "지금 교체" in body_text(w)
+    assert not w.filter_bar.isHidden() and "지금 교체" in list_text(w)
     w.choose_tab("팀 진단")
-    assert w.filter_bar.isHidden() and "팀 진단" in w.title.text()
-    text = body_text(w)
-    assert "진짜 약점" in text and "지금 교체" not in text
-    assert "살펴볼 선수 · 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다." in text
+    assert w.filter_bar.isHidden()
+    assert "진짜 약점" in list_text(w) and "지금 교체" not in list_text(w)
+    assert "상대 선수는 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다." in detail_text(w)
     w.choose_tab("엔트리 점검")
-    assert not w.filter_bar.isHidden() and "지금 교체" in body_text(w)
+    assert not w.filter_bar.isHidden() and "지금 교체" in list_text(w)
 
 
 def test_tab_is_kept_after_reopen_and_new_result(qapp):
@@ -120,7 +128,7 @@ def test_tab_is_kept_after_reopen_and_new_result(qapp):
     w.choose_tab("팀 진단")
     w.toggle(); w.toggle(); w.toggle()
     w.show_result(diagnosed())
-    assert "진짜 약점" in body_text(w)
+    assert "진짜 약점" in list_text(w)
 
 
 def test_error_clears_both_tabs(qapp):
@@ -131,27 +139,117 @@ def test_error_clears_both_tabs(qapp):
     w.show_error(GameError("roster", "비시즌입니다."))
     for tab in ("팀 진단", "엔트리 점검", "팀 진단"):
         w.choose_tab(tab)
-        assert body_text(w) == "" and not w.message.isHidden()
+        assert w.content.isHidden() and not w.message.isHidden()
+        assert list_text(w) == detail_text(w) == ""
+    assert w.team.text() == ""
 
 
-def test_collecting_notice_is_shown_once_and_not_while_asking_name(qapp):
+def test_collecting_notice_not_shown_while_asking_name(qapp):
     w = OverlayWindow()
     w.show_result(make_result())
-    assert body_text(w).count("수집 중") == 1
+    assert "수집 중" in w.info.text()
     w.show_result(make_result(needs_name=True))
-    assert "수집 중" not in body_text(w)  # 이름을 정해야 쌓이므로 기다리라는 안내는 틀리다
+    assert "수집 중" not in w.info.text()  # 이름을 정해야 쌓이므로 기다리라는 안내는 틀리다
 
 
-def test_entry_columns_fit_without_horizontal_scroll(qapp):
-    from builders import down, snapshot, up
+def two_swaps():
     from dataclasses import replace
+    from builders import down, snapshot, up
     from ootp_assistant.config import Rules
     from ootp_assistant.recommend import recommend
-    snap = snapshot(down("2B", 200, .400, name="로드리게스 데이비슨"), up("SS", 200, 1.400, name="페르난데스 곤살레스"))
+    snap = snapshot(down("2B", 200, .400, name="로드리게스 데이비슨"), up("SS", 200, 1.400, name="페르난데스 곤살레스"),
+                    down("CF", 200, .600, name="박정우"), up("CF", 200, 1.200, name="한승연"))
+    return replace(make_result(), snap=snap, report=recommend(snap, {}, Rules()))
+
+
+def test_first_item_is_selected_and_click_changes_detail(qapp):
     w = OverlayWindow()
-    w.show_result(replace(make_result(), snap=snap, report=recommend(snap, {}, Rules())))
+    w.show_result(two_swaps())
+    assert "페르난데스 곤살레스" in detail_text(w) and "한승연" not in detail_text(w)
+    assert "포지션 확인" in list_text(w)
+    QTest.mouseClick(w.rows()[1], Qt.MouseButton.LeftButton)
+    assert "한승연" in detail_text(w) and "페르난데스 곤살레스" not in detail_text(w)
+
+
+def test_selection_survives_new_result_and_falls_back_to_first(qapp):
+    w = OverlayWindow()
+    r = two_swaps()
+    w.show_result(r)
+    QTest.mouseClick(w.rows()[1], Qt.MouseButton.LeftButton)
+    w.show_result(r)
+    assert "한승연" in detail_text(w)
+    w.choose_group("내야")
+    assert "페르난데스 곤살레스" in detail_text(w)
+
+
+def test_diagnosis_click_shows_that_position(qapp):
+    w = OverlayWindow()
+    w.show_result(diagnosed())
+    w.choose_tab("팀 진단")
+    assert "LG · 95타석" in detail_text(w)
+    QTest.mouseClick(w.rows()[-1], Qt.MouseButton.LeftButton)
+    assert "3루" in detail_text(w) and "LG · 95타석" not in detail_text(w)
+
+
+def test_fits_default_window_without_horizontal_scroll(qapp):
+    w = OverlayWindow()
+    w.show_result(two_swaps())
     w.show()
     qapp.processEvents()
-    body = w._scroll.widget()
-    assert w.visible_swaps() == 1
-    assert body.minimumSizeHint().width() <= w._scroll.viewport().width()
+    for area in (w.list_area, w.detail_area):
+        assert area.widget().minimumSizeHint().width() <= area.viewport().width()
+
+
+def test_digits_share_one_width(qapp):
+    from PySide6.QtGui import QFontInfo
+    w = OverlayWindow()
+    w.show_result(two_swaps())
+    label = next(x for x in w.rows()[0].findChildren(type(w.team)) if x.text() == "1.400")
+    metrics = label.fontMetrics()
+    assert QFontInfo(label.font()).family() == "Pretendard"
+    assert metrics.horizontalAdvance("111") == metrics.horizontalAdvance("000")
+
+
+def test_close_button(qapp):
+    w = OverlayWindow()
+    w.toggle()
+    w.close_button.click()
+    assert not w.isVisible()
+
+
+def test_drag_header_moves_window_but_body_does_not(qapp):
+    from PySide6.QtCore import QPoint
+    w = OverlayWindow()
+    w.show()
+    w.move(100, 100)
+    assert w.placed is False
+    for start, moved in ((QPoint(400, 400), False), (QPoint(400, 8), True)):
+        QTest.mousePress(w, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(w, start + QPoint(40, 30))
+        QTest.mouseRelease(w, Qt.MouseButton.LeftButton, pos=start)
+        assert w.placed is moved
+    assert w.pos() == QPoint(140, 130)
+
+
+def test_place_is_remembered(qapp, tmp_path):
+    from ootp_assistant.ui.placement import restore, save
+    file = tmp_path / "window.json"
+    a, b, c = OverlayWindow(), OverlayWindow(), OverlayWindow()
+    save(file, a)
+    restore(file, b)
+    assert b.placed is False  # 옮긴 적이 없으면 계속 게임 가운데에 띄운다
+    a.move(30, 40); a.resize(780, 590); a.placed = True
+    save(file, a)
+    restore(file, c)
+    assert (c.x(), c.y(), c.width(), c.height(), c.placed) == (30, 40, 780, 590, True)
+
+
+def test_bad_or_offscreen_place_is_ignored(qapp, tmp_path):
+    from ootp_assistant.ui.placement import restore
+    file = tmp_path / "window.json"
+    for text in ("", "[]", '{"x": "a"}', '{"x": 90000, "y": 90000, "width": 760, "height": 580}'):
+        file.write_text(text)
+        w = OverlayWindow()
+        restore(file, w)
+        assert w.placed is False
+    restore(tmp_path / "none.json", OverlayWindow())

@@ -13,6 +13,7 @@ from .config import load_settings
 from .game.process import open_game
 from .game.reader import GameError
 from .store import Store
+from .ui import placement
 from .ui.hotkey import FocusHotkey, WindowsDesktop, vk_code
 from .ui.window import OverlayWindow
 from .worker import Poller
@@ -62,6 +63,8 @@ class App(QObject):
         self.window = OverlayWindow(settings.rules, settings.hotkey)
         if self._name_file.exists():
             self.window.suggest_name(self._name_file.read_text(encoding="utf-8", errors="ignore").strip())
+        self._place_file = folder / "window.json"
+        placement.restore(self._place_file, self.window)
         self.desktop = WindowsDesktop()
         self.poller = Poller(open_game, store, settings.rules)
         self.hotkey = FocusHotkey(self.desktop, vk_code(settings.hotkey),
@@ -77,6 +80,7 @@ class App(QObject):
         self.window.name_given.connect(self.reader.name_save)
         self.window.name_given.connect(self._remember_name)
         self.window.opened.connect(self._opened)
+        self.window.closed.connect(lambda: placement.save(self._place_file, self.window))
         self.window.closed.connect(lambda: self.desktop.focus_game(self.poller.pid))
         self._thread.start()
 
@@ -105,7 +109,9 @@ class App(QObject):
             self.tray.showMessage(NAME, f"다른 프로그램이 {self._hotkey_name}을 쓰고 있습니다. 설정 파일에서 단축키를 바꿔주세요.")
 
     def _opened(self) -> None:
-        self.desktop.center_over_game(int(self.window.winId()), self.poller.pid)
+        if not (self.window.placed and placement.on_screen(self.window)):
+            self.window.placed = False
+            self.desktop.center_over_game(int(self.window.winId()), self.poller.pid)
         self.ask.emit(True)
 
     @Slot(object)
@@ -128,6 +134,7 @@ class App(QObject):
             log.exception("세이브 이름 저장 실패")
 
     def _quit(self) -> None:
+        placement.save(self._place_file, self.window)
         self._ticker.stop()
         self._next.stop()
         self._thread.quit()

@@ -40,18 +40,20 @@ class Weakness:
 
 
 @dataclass(frozen=True)
-class Strength:
+class Ranked:
+    """약점이 아닌 포지션의 순위."""
     role: str
-    recent: Standing
+    recent: Standing | None
     season: Standing | None
 
 
 @dataclass(frozen=True)
 class Diagnosis:
     weaknesses: tuple[Weakness, ...] = ()
-    strengths: tuple[Strength, ...] = ()
+    strengths: tuple[Ranked, ...] = ()
     days: int = 0  # 최근 기록의 실제 기간. 0이면 아직 수집 중
     ranked: bool = False  # 순위를 매긴 역할이 하나라도 있다
+    others: tuple[Ranked, ...] = ()  # 약점도 강점도 아닌 포지션. 순위가 낮은 순
 
 
 def _share(limit: int, clubs: int) -> int:
@@ -123,7 +125,7 @@ def diagnose(snap: Snapshot, recent: LeagueRecent | None, rules: Rules) -> Diagn
     season = _standings(snap, {p.id: p.first for p in everyone if p.first}, rules)
     now = _standings(snap, recent.lines, rules) if recent else {}
     scores = {p.id: s for p in everyone if (s := score(p, snap, rules)) is not None}
-    weaknesses, strengths = [], []
+    weaknesses, strengths, others = [], [], []
     for name in ROLES:
         r, s = now.get(name), season.get(name)
         found = kind(r and r.rank, s and s.rank, r.clubs if r else 0, s.clubs if s else 0, rules)
@@ -135,8 +137,12 @@ def diagnose(snap: Snapshot, recent: LeagueRecent | None, rules: Rules) -> Diagn
             weaknesses.append(Weakness(name, found, r, s, own_farm, rival_first, rival_farm,
                                        targets is not None))
         elif r and r.rank <= _share(rules.strong_clubs, r.clubs):
-            strengths.append(Strength(name, r, s))
+            strengths.append(Ranked(name, r, s))
+        elif r or s:
+            others.append(Ranked(name, r, s))
     order = (REAL, SEASON, SLUMP)
     weaknesses.sort(key=lambda w: (order.index(w.kind), -(w.recent or w.season).rank))
     strengths.sort(key=lambda s: s.recent.rank)
-    return Diagnosis(tuple(weaknesses), tuple(strengths), recent.days if recent else 0, bool(season or now))
+    others.sort(key=lambda o: -(o.recent or o.season).rank)
+    return Diagnosis(tuple(weaknesses), tuple(strengths), recent.days if recent else 0, bool(season or now),
+                     tuple(others))

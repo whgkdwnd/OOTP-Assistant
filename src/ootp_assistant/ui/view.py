@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from ..config import Rules
-from ..diagnose import CLUBS, SLUMP, Diagnosis, Standing, Target
+from ..diagnose import CLUBS, SLUMP, Diagnosis, Ranked, Standing, Target, Weakness
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, role, season_line, trend
 from ..store import Recent
@@ -11,79 +11,110 @@ GROUPS = {
     "전체": None, "선발": {"SP"}, "불펜": {"RP"}, "포수": {"C"},
     "내야": {"1B", "2B", "3B", "SS"}, "외야": {"LF", "CF", "RF"},
 }
-ROLE_NAMES = {"SP": "선발", "RP": "불펜"}
-POSITION_NAMES = {"C": "포수", "1B": "1루", "2B": "2루", "3B": "3루", "SS": "유격", "LF": "좌익", "CF": "중견",
-                  "RF": "우익", "DH": "지명"} | ROLE_NAMES
+POSITION_NAMES = {"SP": "선발", "RP": "불펜", "C": "포수", "1B": "1루", "2B": "2루", "3B": "3루", "SS": "유격",
+                  "LF": "좌익", "CF": "중견", "RF": "우익", "DH": "지명"}
 MAX_WATCH = 5
+NONE = "–"
 
 
 @dataclass(frozen=True)
-class Row:
+class Side:
+    """교체 후보 한 명."""
     name: str
-    amount: str  # 타석 또는 이닝
+    origin: str  # 예: 2군 유격수
+    amount: str
     season: str
     recent: str
+    adjusted: str
 
 
 @dataclass(frozen=True)
 class SwapCard:
+    key: tuple[int, int]
     position: str
-    down: Row
-    up: Row
+    stat: str  # OPS 또는 ERA
+    unit: str  # 타석 또는 이닝
+    down: Side
+    up: Side
     gap: str
-    note: str
+    check: bool  # 주 포지션이 달라 확인이 필요하다
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PlayerLine:
+    position: str
+    name: str
+    amount: str
+    season: str
+    recent: str = NONE
+    note: str = ""
+    club: str = ""  # 상대 구단 선수일 때만
 
 
 @dataclass(frozen=True)
 class View:
-    title: str
-    period: str  # 최근 성적 열의 제목
-    collecting: bool  # 최근 성적이 아직 하나도 없다
+    days: int  # 최근 성적의 실제 기간. 0이면 수집 중
     now: tuple[SwapCard, ...]
     later: tuple[SwapCard, ...]  # 기록이 적어 아직 믿기 어려운 추천
-    cautions: tuple[str, ...]
-    watch: tuple[str, ...]
+    cautions: tuple[PlayerLine, ...]
+    watch: tuple[PlayerLine, ...]
     empty: str
 
 
 @dataclass(frozen=True)
-class WeaknessCard:
+class PositionRow:
     role: str
-    kind: str
+    tag: str  # 약점 종류, 강점 또는 빈칸
+    rank: str  # 최근 순위. 수집 중이면 시즌 순위
+    season_rank: str
+    fill: float  # 막대 길이 0~1
     summary: str
-    groups: tuple[tuple[str, tuple[str, ...]], ...]  # (묶음 이름, 선수 줄)
+    groups: tuple[tuple[str, tuple[PlayerLine, ...]], ...]  # (묶음 이름, 보강 후보)
+    none: str  # 후보가 없는 이유
 
 
 @dataclass(frozen=True)
 class DiagnosisView:
-    title: str
-    period: str
-    weaknesses: tuple[WeaknessCard, ...]
-    strengths: tuple[str, ...]
+    days: int
+    rows: tuple[PositionRow, ...]  # 약점부터 강점 순
     empty: str
 
 
 def _position(p: Player) -> str:
-    return ROLE_NAMES.get(role(p), role(p))
+    return POSITION_NAMES.get(role(p), "?")
+
+
+def _full_position(p: Player) -> str:
+    name = _position(p)
+    return name + {"지명": "타자"}.get(name, "" if name in ("선발", "불펜", "포수", "?") else "수")
+
+
+def _stat(line: Line) -> str:
+    return "ERA" if isinstance(line, PitchingLine) else "OPS"
+
+
+def _number(value: float | None, line: Line) -> str:
+    if value is None:
+        return NONE
+    return f"{value:.2f}" if isinstance(line, PitchingLine) else f"{value:.3f}".removeprefix("0")
 
 
 def _rate(line: Line) -> str:
-    if isinstance(line, PitchingLine):
-        return "ERA -" if line.era is None else f"ERA {line.era:.2f}"
-    return "OPS -" if line.ops is None else "OPS " + f"{line.ops:.3f}".removeprefix("0")
+    return _number(line.era if isinstance(line, PitchingLine) else line.ops, line)
+
+
+def _unit(line: Line) -> str:
+    return "이닝" if isinstance(line, PitchingLine) else "타석"
 
 
 def _amount(line: Line) -> str:
-    return f"{line.outs // 3}.{line.outs % 3}이닝" if isinstance(line, PitchingLine) else f"{line.pa}타석"
-
-
-def _season(line: Line) -> str:
-    return f"{_amount(line)} {_rate(line)}"
+    return f"{line.outs // 3}.{line.outs % 3}" if isinstance(line, PitchingLine) else str(line.pa)
 
 
 def _recent(p: Player, recent: Recent | None, rules: Rules) -> str:
     if not recent:
-        return "–"
+        return NONE
     played = recent.line.g if isinstance(recent.line, PitchingLine) else recent.line.pa
     if not played:
         return "출전 없음"
@@ -98,32 +129,31 @@ def build_view(snap: Snapshot, report: Report, recents: dict[int, Recent], demot
     def shown(p: Player) -> bool:
         return roles is None or role(p) in roles
 
-    days = next((r.days for r in recents.values()), 0)
-    period = f"최근 {days}일" if days else "최근"
-
-    def text(p: Player) -> str:
-        parts = [f"{_position(p)} {p.name}", _season(season_line(p))]
-        if p.id in recents:
-            parts.append(f"{period} {_recent(p, recents[p.id], rules)}")
-        if p.id in demoted:
-            parts.append(f"{demoted[p.id]}일 전 내려감")
-        return "  ".join(parts)
-
-    def row(p: Player) -> Row:
+    def player(p: Player) -> PlayerLine:
         line = season_line(p)
-        return Row(p.name, _amount(line), _rate(line), _recent(p, recents.get(p.id), rules))
+        return PlayerLine(_position(p), p.name, _amount(line) + _unit(line), _rate(line),
+                          _recent(p, recents.get(p.id), rules),
+                          f"{demoted[p.id]}일 전 내려감" if p.id in demoted else "")
+
+    def side(p: Player, score: float) -> Side:
+        line = season_line(p)
+        return Side(p.name, f"{'1군' if p.on_first_team else '2군'} {_full_position(p)}", _amount(line), _rate(line),
+                    _recent(p, recents.get(p.id), rules), _number(score, line))
 
     def card(s: Swap) -> SwapCard:
-        gap = f"ERA -{s.gap:.2f}" if s.down.position == 1 else "OPS +" + f"{s.gap:.3f}".removeprefix("0")
-        notes = ["주의: 포지션 확인 필요"] if s.check_position else []
+        line = s.down.first
+        notes = []
+        if s.check_position:
+            notes.append(f"{s.up.name}의 주 포지션은 {_full_position(s.up)}입니다. 수비가 되는지 확인하세요")
+        if s.small_sample:
+            notes.append("기록이 적어 아직 믿기 어렵습니다")
         if s.up.id in demoted:
-            notes.append(f"{s.up.name} {demoted[s.up.id]}일 전 내려감")
-        others = [f"{p.name} {where} {_season(line)}"
-                  for p, where, line in ((s.down, "2군", s.down.farm), (s.up, "1군", s.up.first)) if line]
-        if others:
-            notes.append(f"참고: {', '.join(others)}")
-        position = f"{_position(s.up)}→{_position(s.down)}" if s.check_position else _position(s.down)
-        return SwapCard(position, row(s.down), row(s.up), gap, " · ".join(notes))
+            notes.append(f"{demoted[s.up.id]}일 전 2군으로 내려갔습니다")
+        notes += [f"{p.name} {where} {_amount(other)}{_unit(other)} {_stat(other)} {_rate(other)}"
+                  for p, where, other in ((s.down, "2군", s.down.farm), (s.up, "1군", s.up.first)) if other]
+        gap = ("-" if s.down.position == 1 else "+") + _number(s.gap, line)
+        return SwapCard((s.down.id, s.up.id), _position(s.down), _stat(line), _unit(line), side(s.down, s.down_score),
+                        side(s.up, s.up_score), gap, s.check_position, tuple(notes))
 
     # 기록이 충분한 추천부터 채워, 표본이 적은 추천에 밀려 사라지지 않게 한다
     swaps = sorted((s for s in report.swaps if shown(s.down)), key=lambda s: s.small_sample)[:rules.max_swaps]
@@ -135,51 +165,56 @@ def build_view(snap: Snapshot, report: Report, recents: dict[int, Recent], demot
         empty = "아직 확실한 교체는 없습니다. 아래 선수는 기록이 더 쌓이면 다시 보세요."
     else:
         empty = "지금 바꿀 만한 선수가 없습니다"
-    active = sum(p.on_first_team and p.active for p in snap.players)
-    return View(
-        title=f"{snap.team_name} 엔트리 점검 · {snap.date} · 1군 {active}명",
-        period=period, collecting=not recents, now=now, later=later,
-        cautions=tuple(text(p) for p in report.cautions if shown(p)),
-        watch=tuple(text(p) for p in report.watch if shown(p))[:MAX_WATCH], empty=empty)
+    return View(days=next((r.days for r in recents.values()), 0), now=now, later=later,
+                cautions=tuple(player(p) for p in report.cautions if shown(p)),
+                watch=tuple(player(p) for p in report.watch if shown(p))[:MAX_WATCH], empty=empty)
 
 
-def _ranks(recent: Standing | None, season: Standing | None) -> str:
+def _summary(recent: Standing | None, season: Standing | None) -> str:
     def rank(s: Standing) -> str:
         return f"{s.rank}위" if s.clubs >= CLUBS else f"{s.clubs}개 구단 중 {s.rank}위"
 
-    return " · ".join(f"{name} {_rate(s.line)} {rank(s)}" for name, s in (("최근", recent), ("시즌", season)) if s)
+    return " · ".join(f"{name} {_stat(s.line)} {_rate(s.line)} {rank(s)}"
+                      for name, s in (("최근", recent), ("시즌", season)) if s)
+
+
+def _rank(s: Standing | None) -> str:
+    if not s:
+        return NONE
+    return f"{s.rank}위" if s.clubs >= CLUBS else f"{s.rank}/{s.clubs}위"
 
 
 def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis) -> DiagnosisView:
     clubs = dict(snap.clubs)
 
-    def text(t: Target) -> str:
-        p, own = t.player, t.player.club_id == snap.team_id
-        parts = [p.name if own else f"{p.name} ({clubs.get(p.club_id, '?')})", _season(season_line(p))]
+    def candidate(t: Target) -> PlayerLine:
+        p, own, note = t.player, t.player.club_id == snap.team_id, ""
         if not own and p.on_first_team and t.peers >= 2:
-            parts.append(f"같은 자리에 좋은 선수 {t.peers}명")
+            note = f"같은 자리에 좋은 선수 {t.peers}명"
         elif not own and t.blocked:
-            parts.append("1군에 더 나은 선수 있음")
-        return "  ".join(parts)
+            note = "1군에 더 나은 선수 있음"
+        line = season_line(p)
+        return PlayerLine(_position(p), p.name,
+                          _amount(line) + _unit(line), _rate(line), note=note,
+                          club="" if own else clubs.get(p.club_id, "?"))
 
-    cards = []
+    def row(x: Weakness | Ranked, tag: str, groups=(), none="약점이 아니라서 보강 후보를 찾지 않았습니다") -> PositionRow:
+        main = x.recent if diagnosis.days else x.season
+        return PositionRow(POSITION_NAMES[x.role], tag, _rank(main), _rank(x.season) if diagnosis.days else "",
+                           (main.clubs + 1 - main.rank) / main.clubs if main else 0, _summary(x.recent, x.season),
+                           tuple((name, tuple(candidate(t) for t in found)) for name, found in groups), none)
+
+    rows = []
     for w in diagnosis.weaknesses:
-        none = "기준을 넘는 선수가 없습니다" if w.has_regular else "비교할 우리 1군 선수가 없습니다"
         groups = [("우리 2군", w.own_farm)]
         if w.kind != SLUMP:
             groups += [("상대 1군", w.rival_first), ("상대 2군", w.rival_farm)]
-        cards.append(WeaknessCard(
-            POSITION_NAMES[w.role], w.kind, _ranks(w.recent, w.season),
-            tuple((name, tuple(text(t) for t in found) or (none,)) for name, found in groups)))
+        rows.append(row(w, w.kind, groups,
+                        "기준을 넘는 선수가 없습니다" if w.has_regular else "비교할 우리 1군 선수가 없습니다"))
+    rows += [row(o, "") for o in diagnosis.others]
+    rows += [row(s, "강점") for s in reversed(diagnosis.strengths)]
     if not snap.rivals_ok:
         empty = "다른 구단의 기록을 올바르게 읽지 못해 진단하지 않습니다"
-    elif not diagnosis.ranked:
-        empty = "순위를 매길 기록이 아직 부족합니다"
     else:
-        empty = "" if cards else "뚜렷한 약점이 없습니다"
-    return DiagnosisView(
-        title=f"{snap.team_name} 팀 진단 · {snap.date}",
-        period=f"최근 {diagnosis.days}일" if diagnosis.days else "최근 수집 중 · 시즌 순위로 표시",
-        weaknesses=tuple(cards),
-        strengths=tuple(f"{POSITION_NAMES[s.role]}  {_ranks(s.recent, s.season)}" for s in diagnosis.strengths),
-        empty=empty)
+        empty = "" if diagnosis.ranked else "순위를 매길 기록이 아직 부족합니다"
+    return DiagnosisView(diagnosis.days, tuple(rows), empty)

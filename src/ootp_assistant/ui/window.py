@@ -1,117 +1,46 @@
-"""게임 위에 뜨는 엔트리 점검과 팀 진단 창."""
+"""게임 위에 뜨는 창. 왼쪽 목록에서 고르면 오른쪽에 근거를 보여준다."""
+from collections.abc import Callable
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QPushButton, QScrollArea, QSizeGrip,
                                QVBoxLayout, QWidget)
 
 from ..config import Rules
-from ..diagnose import REAL
 from ..game.reader import GameError
 from ..worker import NAMED, Result
-from .view import GROUPS, SwapCard, WeaknessCard, build_diagnosis, build_view
+from .panels import (ListRow, heading, line, player_line, position_detail, position_header, position_row, swap_detail,
+                     swap_row)
+from .style import FAINT, MUTED, SHEET, SMALL, font, label
+from .view import GROUPS, build_diagnosis, build_view
 
 ASK_NAME = "최근 성적을 쌓으려면 이 세이브의 이름을 정해주세요. 같은 세이브에는 항상 같은 이름을 쓰세요."
 ENTRY, DIAGNOSIS = "엔트리 점검", "팀 진단"
-TRADE_NOTE = "살펴볼 선수 · 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다."
-COLUMNS = (64, 16, 140, 72, 80, 96)  # 포지션, 화살표, 선수, 타석·이닝, 시즌, 최근. 남는 폭은 성적 차이
-STYLE = """
-OverlayWindow { background: #14181f; border: 1px solid #3a4454; }
-QWidget { color: #e8ecf2; font-family: "Malgun Gothic", "Apple SD Gothic Neo"; font-size: 14px; }
-QScrollArea, #body { background: transparent; border: none; }
-#title { font-size: 17px; font-weight: bold; }
-#section { color: #9aa7b8; font-weight: bold; padding-top: 8px; }
-#card { background: #1e2530; border-radius: 6px; }
-#position { color: #ffd166; font-weight: bold; }
-#down { color: #ff8f8f; }
-#up { color: #7ddc9a; }
-#name { font-size: 15px; font-weight: bold; }
-#gap { color: #7ddc9a; font-size: 22px; font-weight: bold; }
-#dim { background: #181d25; border-radius: 6px; }
-#dim QLabel { color: #9aa7b8; }
-#dim #gap { font-size: 17px; }
-#now { font-size: 15px; font-weight: bold; padding-top: 6px; }
-#small { color: #9aa7b8; font-size: 12px; }
-QPushButton { background: #262f3c; border: none; border-radius: 4px; padding: 6px 14px; }
-#tab { font-weight: bold; padding: 8px 18px; }
-#group { color: #9aa7b8; }
-QPushButton:checked, QPushButton:hover { background: #3d6fb6; }
-QLineEdit { background: #0d1015; border: 1px solid #3a4454; border-radius: 4px; padding: 5px; }
-"""
+HEADER_HEIGHT = 56  # 끌어서 창을 옮길 수 있는 위쪽 영역
 
 
-def _label(text: str, name: str = "") -> QLabel:
-    label = QLabel(text, wordWrap=True, objectName=name)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    return label
+def _button(text: str, size: int, height: int, name: str = "", strong: bool = False) -> QPushButton:
+    button = QPushButton(text, objectName=name)
+    button.setFont(font(size, strong))
+    button.setFixedHeight(height)
+    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    return button
 
 
-def _row_grid(frame: QFrame) -> QGridLayout:
-    """제목 줄과 모든 카드가 같은 열 너비를 쓰게 한다."""
-    grid = QGridLayout(frame)
-    grid.setHorizontalSpacing(12)
-    grid.setVerticalSpacing(4)
-    grid.setColumnStretch(len(COLUMNS), 1)
-    return grid
+def _scroll(name: str = "") -> QScrollArea:
+    area = QScrollArea(widgetResizable=True, objectName=name)
+    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    return area
 
 
-def _cell(grid: QGridLayout, row: int, column: int, text: str, name: str = "", rows: int = 1) -> None:
-    label = _label(text, name)
-    right = column in (3, 4, len(COLUMNS))
-    label.setAlignment((Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft)
-                       | Qt.AlignmentFlag.AlignVCenter)
-    if column < len(COLUMNS):
-        label.setFixedWidth(COLUMNS[column])
-    grid.addWidget(label, row, column, rows, 1)
-
-
-def _header(period: str) -> QFrame:
-    frame = QFrame()
-    grid = _row_grid(frame)
-    grid.setContentsMargins(12, 0, 12, 0)
-    for column, text in enumerate(("", "", "선수", "타석·이닝", "시즌", period, "보정 성적 차이")):
-        _cell(grid, 0, column, text, "small")
-    return frame
-
-
-def _card(card: SwapCard, certain: bool) -> QFrame:
-    frame = QFrame(objectName="card" if certain else "dim")
-    grid = _row_grid(frame)
-    grid.setContentsMargins(12, 8, 12, 8)
-    _cell(grid, 0, 0, card.position, "position", rows=2)
-    for i, (player, arrow, name) in enumerate(((card.down, "↓", "down"), (card.up, "↑", "up"))):
-        for column, (text, style) in enumerate(((arrow, name), (player.name, "name"), (player.amount, ""),
-                                                (player.season, ""), (player.recent, "")), 1):
-            _cell(grid, i, column, text, style)
-    _cell(grid, 0, len(COLUMNS), card.gap, "gap", rows=2)
-    if card.note:
-        grid.addWidget(_label(card.note, "small"), 2, 2, 1, len(COLUMNS) - 1)
-    return frame
-
-
-def _weakness(card: WeaknessCard) -> QFrame:
-    frame = QFrame(objectName="card")
-    row = QHBoxLayout(frame)
-    left = QVBoxLayout()
-    for text, name in ((card.role, "position"), (card.kind, "down" if card.kind == REAL else "small")):
-        label = _label(text, name)
-        label.setFixedWidth(76)
-        left.addWidget(label)
-    left.addStretch()
-    row.addLayout(left)
-    lines = QGridLayout()
-    lines.setColumnStretch(1, 1)
-    lines.setVerticalSpacing(3)
-    lines.addWidget(_label(card.summary), 0, 0, 1, 2)
-    for name, players in card.groups:
-        if name == "상대 1군":
-            lines.addWidget(_label(TRADE_NOTE, "small"), lines.rowCount(), 0, 1, 2)
-        at = lines.rowCount()
-        group = _label(name, "group")
-        group.setFixedWidth(64)
-        lines.addWidget(group, at, 0)
-        for i, text in enumerate(players):
-            lines.addWidget(_label(text), at + i, 1)
-    row.addLayout(lines, 1)
-    return frame
+def _column(area: QScrollArea) -> QVBoxLayout:
+    """스크롤 영역의 내용을 비우고 새 세로 배치를 돌려준다."""
+    body = QWidget(objectName="body")
+    column = QVBoxLayout(body)
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(0)
+    area.setWidget(body)
+    return column
 
 
 class OverlayWindow(QWidget):
@@ -123,73 +52,94 @@ class OverlayWindow(QWidget):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self._rules, self._result, self._group, self._tab = rules, None, "전체", ENTRY
+        self._items: list[tuple[object, ListRow, Callable[[QVBoxLayout], None]]] = []  # (구분값, 줄, 상세 그리기)
+        self._picked: dict[str, object] = {}  # 탭마다 고른 항목
+        self._swap_count = 0
+        self._grab = None
+        self.placed = False  # 사용자가 창을 옮겼다
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setStyleSheet(STYLE)
-        self.resize(760, 620)
+        self.setStyleSheet(SHEET)
+        self.setMinimumSize(720, 440)
+        self.resize(760, 580)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 12)
+        layout.setContentsMargins(20, 16, 20, 12)
+        layout.setSpacing(0)
 
-        tabs = QHBoxLayout()
         self._tabs = QButtonGroup(self)
         for tab in (ENTRY, DIAGNOSIS):
-            button = QPushButton(tab, checkable=True, checked=tab == self._tab, objectName="tab")
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button = _button(tab, 14, 32, strong=True)
+            button.setCheckable(True)
+            button.setChecked(tab == self._tab)
             button.clicked.connect(lambda _=False, t=tab: self.choose_tab(t))
             self._tabs.addButton(button)
-            tabs.addWidget(button)
-        tabs.addStretch()
-        layout.addLayout(tabs)
+        self.team, self.date = label("", strong=True), label("", color=MUTED)
+        self.close_button = _button("✕", 14, 32, "plain")
+        self.close_button.clicked.connect(self.toggle)
+        layout.addLayout(line(*self._tabs.buttons(), None, self.team, self.date, self.close_button))
+        layout.addSpacing(16)
 
-        self.title = _label(ENTRY, "title")
-        layout.addWidget(self.title)
-
-        self.filter_bar = QWidget()
-        filters = QHBoxLayout(self.filter_bar)
-        filters.setContentsMargins(0, 0, 0, 0)
-        self._buttons = QButtonGroup(self)
-        for group in GROUPS:
-            button = QPushButton(group, checkable=True, checked=group == self._group)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.clicked.connect(lambda _=False, g=group: self.choose_group(g))
-            self._buttons.addButton(button)
-            filters.addWidget(button)
-        filters.addStretch()
-        layout.addWidget(self.filter_bar)
-
-        self.name_bar = QFrame(objectName="card")
-        bar = QVBoxLayout(self.name_bar)
-        self.name_label = _label(ASK_NAME, "small")
-        bar.addWidget(self.name_label)
-        row = QHBoxLayout()
+        self.name_bar = QWidget()
+        panel = QFrame(objectName="panel")
+        around = QVBoxLayout(self.name_bar)
+        around.setContentsMargins(0, 0, 0, 16)
+        around.addWidget(panel)
+        bar = QVBoxLayout(panel)
+        bar.setContentsMargins(16, 12, 16, 12)
+        bar.setSpacing(8)
+        self.name_label = label(ASK_NAME, SMALL, color=MUTED, wrap=True)
         self.name_edit = QLineEdit(placeholderText="예: 내 KIA", maxLength=60)
-        self.name_button = QPushButton("확인")
+        self.name_edit.setFont(font())
+        self.name_button = _button("확인", 14, 32, "action")
         self.name_button.clicked.connect(self._give_name)
         self.name_edit.returnPressed.connect(self._give_name)
-        row.addWidget(self.name_edit, 1)
-        row.addWidget(self.name_button)
+        bar.addWidget(self.name_label)
+        row = line(self.name_edit, self.name_button)
+        row.setStretch(0, 1)
         bar.addLayout(row)
         self.name_bar.hide()
         layout.addWidget(self.name_bar)
 
-        self.message = _label("게임을 찾는 중입니다.")
-        layout.addWidget(self.message)
-        self._scroll = QScrollArea(widgetResizable=True)
-        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        layout.addWidget(self._scroll, 1)
+        self.message = label("게임을 찾는 중입니다.", wrap=True)
+        self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.message, 1)
 
-        footer = QHBoxLayout()
-        footer.addWidget(_label(f"{hotkey} / ESC 닫기", "small"), 1)
-        self.status = _label("연결 안 됨", "small")
-        self.status.setAlignment(Qt.AlignmentFlag.AlignRight)
-        footer.addWidget(self.status, 1)
-        self.change_button = QPushButton("세이브 변경")
-        self.change_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.content = QWidget()
+        columns = QHBoxLayout(self.content)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(16)
+        left = QVBoxLayout()
+        left.setSpacing(0)
+        self.filter_bar = QWidget()
+        filters = QButtonGroup(self)
+        for group in GROUPS:
+            button = _button(group, SMALL, 24, "filter")
+            button.setCheckable(True)
+            button.setChecked(group == self._group)
+            button.clicked.connect(lambda _=False, g=group: self.choose_group(g))
+            filters.addButton(button)
+        self.filter_bar.setLayout(line(*filters.buttons(), None, spacing=4, margins=(0, 0, 0, 16)))
+        left.addWidget(self.filter_bar)
+        self.list_area = _scroll()
+        left.addWidget(self.list_area, 1)
+        columns.addLayout(left, 3)
+        panel = QFrame(objectName="panel")
+        inside = QVBoxLayout(panel)
+        inside.setContentsMargins(16, 16, 8, 16)
+        self.detail_area = _scroll()
+        inside.addWidget(self.detail_area)
+        columns.addWidget(panel, 2)
+        layout.addWidget(self.content, 1)
+        layout.addSpacing(12)
+
+        self.info, self.status = label("", SMALL, color=FAINT), label("연결 안 됨", SMALL, color=FAINT)
+        self.change_button = _button("세이브 변경", SMALL, 16, "plain")
         self.change_button.clicked.connect(lambda: self.name_given.emit(""))
         self.change_button.hide()
-        footer.addWidget(self.change_button)
-        layout.addLayout(footer)
+        layout.addLayout(line(self.info, None, self.status, self.change_button,
+                              label(f"{hotkey} 닫기", SMALL, color=FAINT), QSizeGrip(self)))
         self._render()
 
+    # --- 열고 닫기, 옮기기 ---
     def toggle(self) -> None:
         if self.isVisible():
             self.hide()
@@ -200,6 +150,25 @@ class OverlayWindow(QWidget):
             self.activateWindow()
             self.opened.emit()
 
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.isVisible():
+            self.toggle()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < HEADER_HEIGHT:
+            self._grab = event.globalPosition().toPoint() - self.pos()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._grab is not None:
+            self.move(event.globalPosition().toPoint() - self._grab)
+            self.placed = True
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._grab = None
+
+    # --- 내용 바꾸기 ---
     def show_message(self, text: str) -> None:
         self.message.setText(text)
 
@@ -233,6 +202,9 @@ class OverlayWindow(QWidget):
     def visible_swaps(self) -> int:
         return self._swap_count
 
+    def rows(self) -> list[ListRow]:
+        return [row for _, row, _ in self._items]
+
     def suggest_name(self, name: str) -> None:
         self.name_edit.setText(name)
 
@@ -241,60 +213,82 @@ class OverlayWindow(QWidget):
         if name:
             self.name_given.emit(name)
 
+    # --- 그리기 ---
     def _render(self) -> None:
-        body = QWidget(objectName="body")
-        rows = QVBoxLayout(body)
-        rows.setContentsMargins(0, 0, 6, 0)
-        self._swap_count = 0
-        self.message.setVisible(self._result is None)
+        r = self._result
+        self.message.setVisible(r is None)
+        self.content.setVisible(r is not None)
         self.filter_bar.setVisible(self._tab == ENTRY)
-        self.title.setText(self._tab)
-        if self._result:
-            (self._add_entry if self._tab == ENTRY else self._add_diagnosis)(rows, self._result)
-        rows.addStretch()
-        self._scroll.setWidget(body)
+        self.team.setText(r.snap.team_name if r else "")
+        self.date.setText(f"{r.snap.date.month}월 {r.snap.date.day}일" if r else "")
+        self.info.setText("")
+        self._items, self._swap_count = [], 0
+        column = _column(self.list_area)
+        if r:
+            (self._add_entry if self._tab == ENTRY else self._add_diagnosis)(column, r)
+        column.addStretch()
+        keys = [key for key, _, _ in self._items]
+        picked = self._picked.get(self._tab)
+        self._show_detail(picked if picked in keys else keys[0] if keys else None)
 
-    def _add_entry(self, rows: QVBoxLayout, r: Result) -> None:
+    def _add(self, column: QVBoxLayout, key: object, row: ListRow, detail: Callable[[QVBoxLayout], None]) -> None:
+        self._items.append((key, row, detail))
+        row.clicked.connect(lambda: self._pick(key))
+        column.addWidget(row)
+
+    def _pick(self, key: object) -> None:
+        self._picked[self._tab] = key
+        self._show_detail(key)
+
+    def _show_detail(self, picked: object) -> None:
+        column = _column(self.detail_area)
+        column.setContentsMargins(0, 0, 8, 0)
+        for key, row, detail in self._items:
+            row.select(key == picked)
+            if key == picked:
+                detail(column)
+        if self._result and not self._items:
+            column.addWidget(label("비교할 항목이 없습니다.", SMALL, color=FAINT, wrap=True))
+        column.addStretch()
+
+    def _add_entry(self, column: QVBoxLayout, r: Result) -> None:
         view = build_view(r.snap, r.report, r.recents, r.demoted, self._rules, self._group)
         self._swap_count = len(view.now) + len(view.later)
-        self.title.setText(view.title)
-        if view.collecting and not r.needs_name:
-            rows.addWidget(_label("최근 성적은 수집 중입니다. 며칠 진행하면 채워집니다.", "small"))
-        rows.addWidget(_label("지금 교체", "now"))
+        if view.days:
+            self.info.setText(f"최근 {view.days}일 기준")
+        elif not r.needs_name:
+            self.info.setText("최근 성적 수집 중 · 며칠 진행하면 채워집니다")
+        column.addLayout(heading("지금 교체", f"{len(view.now)}건" if view.now else "", "보정 차이" if view.now else ""))
+        column.addSpacing(4)
         if view.empty:
-            rows.addWidget(_label(view.empty))
-        if view.now:
-            rows.addWidget(_header(view.period))
-        for card in view.now:
-            rows.addWidget(_card(card, certain=True))
-        if view.later:
-            rows.addWidget(_label("더 지켜보기 (아직 기록이 적음)", "section"))
-            if not view.now:
-                rows.addWidget(_header(view.period))
-        for card in view.later:
-            rows.addWidget(_card(card, certain=False))
-        for heading, lines in (("주의 (시즌은 양호, 최근 부진)", view.cautions),
-                               ("2군 관찰 (성적은 좋지만 표본 부족)", view.watch)):
-            if lines:
-                rows.addWidget(_label(heading, "section"))
-                for line in lines:
-                    rows.addWidget(_label(line))
+            row = line(label(view.empty, SMALL, color=MUTED, wrap=True), margins=(12, 0, 12, 0))
+            row.setStretch(0, 1)
+            column.addLayout(row)
+        for cards, certain in ((view.now, True), (view.later, False)):
+            if cards and not certain:
+                column.addSpacing(16)
+                column.addLayout(heading("더 지켜보기", "아직 기록이 적음", "보정 차이"))
+                column.addSpacing(4)
+            for card in cards:
+                self._add(column, card.key, swap_row(card, certain),
+                          lambda to, c=card: swap_detail(c, view.days, to))
+        columns = f"시즌 · 최근 {view.days}일" if view.days else "시즌 · 최근"
+        for title, note, players in (("주의", "시즌은 양호, 최근 부진", view.cautions),
+                                     ("2군 관찰", "성적은 좋지만 기록 부족", view.watch)):
+            if players:
+                column.addSpacing(16)
+                column.addLayout(heading(title, note, columns))
+                column.addSpacing(4)
+                for p in players:
+                    column.addLayout(player_line(p))
 
-    def _add_diagnosis(self, rows: QVBoxLayout, r: Result) -> None:
+    def _add_diagnosis(self, column: QVBoxLayout, r: Result) -> None:
         view = build_diagnosis(r.snap, r.diagnosis)
-        self.title.setText(view.title)
-        rows.addWidget(_label(f"약점 ({view.period})", "section"))
-        for card in view.weaknesses:
-            rows.addWidget(_weakness(card))
+        self.info.setText(f"최근 {view.days}일 기준" if view.days else "최근 기록 수집 중 · 시즌 순위로 표시")
         if view.empty:
-            rows.addWidget(_label(view.empty))
-        if view.strengths:
-            rows.addWidget(_label("강점", "section"))
-            for line in view.strengths:
-                rows.addWidget(_label(line))
-
-    def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_Escape and self.isVisible():
-            self.toggle()
-        else:
-            super().keyPressEvent(event)
+            column.addWidget(label(view.empty, SMALL, color=MUTED, wrap=True))
+            return
+        column.addLayout(position_header(not view.days, view.days))
+        column.addSpacing(4)
+        for row in view.rows:
+            self._add(column, row.role, position_row(row), lambda to, x=row: position_detail(x, to))

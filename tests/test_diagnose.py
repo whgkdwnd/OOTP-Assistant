@@ -214,3 +214,10 @@ def test_missing_regular_is_reported():
     assert only(diagnose(snap(*team), None, RULES)).has_regular is True
     team[0] = replace(team[0], on_first_team=False, active=False, farm=None)
     assert only(diagnose(snap(*team), None, RULES)).has_regular is False
+
+
+def test_middle_positions_are_listed_worst_first():
+    team = [*regulars("C", mine=95), *regulars("1B", mine=115), *regulars("2B")]
+    d = diagnose(snap(*team), None, RULES)
+    assert [w.role for w in d.weaknesses] == ["2B"]
+    assert [(o.role, o.recent, o.season.rank) for o in d.others] == [("C", None, 7), ("1B", None, 5)]
