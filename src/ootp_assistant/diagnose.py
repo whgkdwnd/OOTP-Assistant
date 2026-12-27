@@ -3,12 +3,13 @@ from dataclasses import dataclass
 
 from .config import Rules
 from .models import BattingLine, Line, PitchingLine, Player, Snapshot
-from .recommend import better, enough, min_gap, rate, role, role_of, sample_size, score, season_line
+from .recommend import POSITIONS, better, enough, min_gap, rate, role, role_of, sample_size, score, season_line
 from .store import LeagueRecent
 
 ROLES = ("SP", "RP", "C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "DH")
 REAL, SEASON, SLUMP = "진짜 약점", "시즌 약점", "일시 부진"
 CLUBS = 10
+MIN_STARTS = 3  # 다른 포지션 선수가 이만큼 선발로 나왔으면 그 자리 선수로 본다
 MIN_CLUBS = 6  # 10개 구단 중 5개 이상의 기록이 부족하면 순위를 매기지 않는다
 
 
@@ -90,6 +91,11 @@ def _standings(snap: Snapshot, lines: dict[int, Line], rules: Rules) -> dict[str
     return out
 
 
+def starts_at(p: Player, name: str) -> int:
+    """올해 KBO에서 그 포지션에 선발로 나온 경기 수."""
+    return next((n for position, n in p.starts if POSITIONS.get(position) == name), 0) if p.position != 1 else 0
+
+
 class Market:
     """역할별 우리 1군 선수와, 그 선수보다 나은 보강 후보."""
 
@@ -97,15 +103,22 @@ class Market:
         self._team, self._rules = snap.team_id, rules
         everyone = snap.players + snap.rivals
         self._scores = {p.id: s for p in everyone if (s := score(p, snap, rules)) is not None}
+        self._ours = [p for p in snap.players if p.on_first_team and p.id in self._scores]
         self._by_role: dict[str, list[Player]] = {}
         for p in everyone:
             if p.id in self._scores:
                 self._by_role.setdefault(role(p), []).append(p)
 
     def regulars(self, name: str) -> tuple[Player, ...]:
-        """우리 1군 선수. 시즌 타석(이닝)이 많은 순이라 첫 번째가 주전이다."""
-        found = [p for p in self._by_role.get(name, ()) if p.on_first_team and p.club_id == self._team]
-        return tuple(sorted(found, key=lambda p: (-sample_size(p.first), p.id)))
+        """우리 1군 선수. 그 자리에 선발로 많이 나온 순, 같으면 시즌 타석(이닝) 순이라 첫 번째가 주전이다."""
+        found = [p for p in self._ours if role(p) == name or starts_at(p, name) >= MIN_STARTS]
+        return tuple(sorted(found, key=lambda p: (-starts_at(p, name), -sample_size(p.first), p.id)))
+
+    def gap(self, base: Player, p: Player) -> float | None:
+        """p의 보정 성적이 base보다 좋은 정도. 비교할 기록이 없으면 None."""
+        if base.id not in self._scores or p.id not in self._scores:
+            return None
+        return better(base.first, self._scores[p.id], self._scores[base.id])
 
     def targets(self, name: str, base: Player) -> tuple[tuple[Target, ...], tuple[Target, ...], tuple[Target, ...]]:
         """base보다 뚜렷하게 나은 (우리 2군, 상대 1군, 상대 2군) 선수."""

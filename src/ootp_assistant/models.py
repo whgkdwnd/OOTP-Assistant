@@ -25,6 +25,9 @@ class BattingLine(_Addable):
     k: int = 0
     hp: int = 0
     sf: int = 0
+    sb: int = 0
+    cs: int = 0
+    gdp: int = 0  # 병살타
 
     @property
     def ops(self) -> float | None:
@@ -54,6 +57,30 @@ Line = BattingLine | PitchingLine
 
 
 @dataclass(frozen=True)
+class Tools:
+    """우리 스카우트가 평가한 타자의 현재 능력. 게임 안의 원래 단위라 서로 비교할 때만 쓴다."""
+    contact: float
+    power: float
+    speed: float
+    infield: float  # 범위, 실책, 병살 처리의 평균
+    infield_arm: float
+    outfield: float  # 범위, 실책의 평균
+    outfield_arm: float
+    catcher: float  # 블로킹, 프레이밍의 평균
+    catcher_arm: float
+
+
+@dataclass(frozen=True)
+class PitchTools:
+    """우리 스카우트가 평가한 투수의 현재 능력."""
+    stuff: float
+    movement: float  # 피홈런 억제와 BABIP 억제의 평균
+    control: float
+    stamina: float
+    velocity: float
+
+
+@dataclass(frozen=True)
 class Player:
     id: int
     name: str
@@ -65,6 +92,11 @@ class Player:
     first: Line | None  # 올해 KBO 정규시즌
     farm: Line | None  # 올해 산하 리그 정규시즌
     club_id: int = 0  # 소속 1군 구단. 2군 선수도 모구단 ID
+    bats: str = ""  # L, R, S(양타). 모르면 빈칸
+    vs_left: BattingLine | None = None  # 올해 KBO 좌투수 상대
+    vs_right: BattingLine | None = None
+    starts: tuple[tuple[int, int], ...] = ()  # 올해 KBO (포지션, 선발 경기)
+    tools: Tools | PitchTools | None = None
 
 
 @dataclass(frozen=True)

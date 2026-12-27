@@ -3,7 +3,7 @@ import datetime
 import re
 import struct
 
-from ..models import BattingLine, LeagueTotals, Line, PitchingLine, Player, Snapshot
+from ..models import BattingLine, LeagueTotals, Line, PitchingLine, PitchTools, Player, Snapshot, Tools
 from . import layout as L
 from .memory import HIGH, LOW, Memory
 
@@ -11,6 +11,7 @@ MAX_PLAYERS, MAX_TEAMS, MAX_LEAGUES, MAX_STATS = 500_000, 25_000, 250, 400
 ACTIVE_RANGE = range(20, 36)
 MAX_UNNAMED = 0.10
 UNKNOWN_SAVE = "unknown"
+HANDS = {1: "R", 2: "L", 3: "S"}
 LAYOUT_MESSAGE = "게임 데이터를 올바르게 읽지 못했습니다. 게임 패치로 읽기 위치가 바뀌었을 수 있습니다."
 
 
@@ -92,12 +93,13 @@ def read_date(mem: Memory, base: int) -> datetime.date:
     return date
 
 
-def _season(mem: Memory, player: bytes, where: int, fields: dict, year: int) -> dict[int, dict[str, int]]:
+def _season(mem: Memory, player: bytes, where: int, fields: dict, year: int,
+            split: int = L.REGULAR_SEASON) -> dict[int, dict[str, int]]:
     """{리그 ID: 올해 정규시즌 합계}. 팀별 행이 있으면 중복되는 합산 행(team 0)은 뺀다."""
     leagues: dict[int, list] = {}
     for ptr in mem.pointers(player[where:where + 16], MAX_STATS):
         raw = mem.read(ptr, L.STAT_BYTES)
-        if not raw or struct.unpack_from("<h", raw, L.STAT_YEAR)[0] != year or raw[L.STAT_SPLIT] != L.REGULAR_SEASON:
+        if not raw or struct.unpack_from("<h", raw, L.STAT_YEAR)[0] != year or raw[L.STAT_SPLIT] != split:
             continue
         team, league = (struct.unpack_from("<I", raw, at)[0] for at in (L.STAT_TEAM, L.STAT_LEAGUE))
         row = {k: struct.unpack_from("<" + fmt, raw, at)[0] for k, (at, fmt) in fields.items()}
@@ -115,6 +117,51 @@ def _lines(mem: Memory, player: bytes, year: int) -> dict[int, Line]:
         return {lg: PitchingLine(outs=r["ip"] * 3 + r["third"], er=r["er"], ha=r["ha"], bb=r["bb"],
                                  k=r["k"], g=r["g"], gs=r["gs"]) for lg, r in rows.items()}
     return {lg: BattingLine(**r) for lg, r in _season(mem, player, L.PLAYER_BATTING, L.BATTING, year).items()}
+
+
+def _starts(mem: Memory, player: bytes, year: int, league: int) -> tuple[tuple[int, int], ...]:
+    """올해 이 리그에서 포지션별로 선발 출장한 경기 수."""
+    found: dict[int, int] = {}
+    for ptr in mem.pointers(player[L.PLAYER_FIELDING:L.PLAYER_FIELDING + 16], MAX_STATS):
+        raw = mem.read(ptr, L.FIELD_BYTES)
+        if not raw or struct.unpack_from("<h", raw, L.STAT_YEAR)[0] != year:
+            continue
+        team, where = struct.unpack_from("<II", raw, L.FIELD_TEAM)
+        starts = struct.unpack_from("<H", raw, L.FIELD_STARTS)[0]
+        if team and where == league and starts:
+            position = raw[L.FIELD_POSITION]
+            found[position] = found.get(position, 0) + starts
+    return tuple(sorted(found.items()))
+
+
+def scout_report(mem: Memory, head: int, player: int) -> bytes | None:
+    """우리 구단의 스카우트 보고서 목록(std::map)에서 선수를 찾는다."""
+    node = mem.number(head + 8, "Q")  # 머리 노드의 부모가 뿌리다
+    for _ in range(64):  # 구조가 다르면 끝없이 돌지 않게 한다
+        raw = mem.read(node, 0x30)
+        if not raw or raw[0x19]:
+            return None
+        key, value = struct.unpack_from("<I", raw, 0x20)[0], struct.unpack_from("<Q", raw, 0x28)[0]
+        if key == player:
+            report = mem.read(value, L.REPORT_BYTES)
+            return report if report and struct.unpack_from("<I", report, L.REPORT_PLAYER)[0] == player else None
+        node = struct.unpack_from("<Q", raw, 0 if player < key else 0x10)[0]
+    return None
+
+
+def _tools(report: bytes | None, hitter: bool) -> Tools | PitchTools | None:
+    if not report:
+        return None
+    if not hitter:
+        stuff, control, home_runs, babip = struct.unpack_from("<4H", report, L.REPORT_PITCHING)
+        stamina, velocity = report[L.REPORT_STAMINA:L.REPORT_STAMINA + 2]
+        return PitchTools(stuff, (home_runs + babip) / 2, control, stamina, velocity) if stuff else None
+    contact, power = struct.unpack_from("<2H", report, L.REPORT_BATTING)
+    f = report[L.REPORT_FIELDING:L.REPORT_FIELDING + 10]
+    if not contact:
+        return None
+    return Tools(contact, power, report[L.REPORT_RUNNING], (f[0] + f[1] + f[3]) / 3, f[2], (f[4] + f[5]) / 2, f[6],
+                 (f[8] + f[9]) / 2, f[7])
 
 
 def _name(mem: Memory, player: bytes) -> str:
@@ -200,6 +247,7 @@ def read_snapshot(mem: Memory, base: int) -> Snapshot:
     club_of = {t: t if t in clubs else parents[t] for t in teams if t in clubs or parents[t] in clubs}
     farm_leagues = {c: {in_league[t] for t, club in club_of.items() if club == c} - {first_league} for c in clubs}
 
+    reports = mem.number(teams[mine] + L.TEAM_SCOUT_REPORTS, "Q")
     players: list[Player] = []
     rivals: list[Player] = []
     first_lines: list[Line] = []
@@ -218,12 +266,20 @@ def read_snapshot(mem: Memory, base: int) -> Snapshot:
         if club:
             if club != mine:
                 farm = next((lines[lg] for lg in farm_leagues[club] if lg in lines), None)
+            id, hitter = struct.unpack_from("<I", raw, L.PLAYER_ID)[0], raw[L.PLAYER_POSITION] != 1
+
+            def split(which: int) -> BattingLine | None:
+                rows = _season(mem, raw, L.PLAYER_BATTING, L.BATTING, date.year, which) if hitter and first else {}
+                return BattingLine(**rows[first_league]) if first_league in rows else None
+
             (players if club == mine else rivals).append(Player(
-                id=struct.unpack_from("<I", raw, L.PLAYER_ID)[0], name=_name(mem, raw),
+                id=id, name=_name(mem, raw),
                 age=struct.unpack_from("<H", raw, L.PLAYER_AGE)[0], position=raw[L.PLAYER_POSITION],
                 on_first_team=team == club, active=bool(raw[L.PLAYER_ACTIVE]),
                 injured=bool(raw[L.PLAYER_INJURED_LIST]), first=first, farm=farm,
-                club_id=club))
+                club_id=club, bats=HANDS.get(raw[L.PLAYER_BATS], ""), vs_left=split(L.VS_LEFT),
+                vs_right=split(L.VS_RIGHT), starts=_starts(mem, raw, date.year, first_league) if hitter else (),
+                tools=_tools(scout_report(mem, reports, id), hitter)))
 
     if read_date(mem, base) != date:
         raise GameError("busy", "게임이 날짜를 진행하는 중입니다.")
