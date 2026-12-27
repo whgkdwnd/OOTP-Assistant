@@ -332,8 +332,8 @@ class Radar(QWidget):
             painter.setPen(QColor("#3a4454"))
             painter.drawLine(center, point(i, 100))
             painter.setPen(QColor(MUTED))
-            at = point(i, 124)
-            painter.drawText(QRectF(at.x() - 30, at.y() - 8, 60, 16), Qt.AlignmentFlag.AlignCenter, tool.name)
+            x, y = point(i, 134).x(), point(i, 124).y()  # 긴 이름이 옆 모서리와 겹치지 않게 가로로 더 띄운다
+            painter.drawText(QRectF(x - 30, y - 8, 60, 16), Qt.AlignmentFlag.AlignCenter, tool.name)
         for color, values in ((BLUE, [t.a for t in self._view.tools]), (ORANGE, [t.b for t in self._view.tools])):
             fill = QColor(color)
             fill.setAlpha(45)
@@ -351,7 +351,7 @@ def comparison_detail(view: Comparison, back: Callable[[], None], column: QVBoxL
     close.clicked.connect(lambda: back())
     column.addLayout(line(close, None))
     column.addSpacing(12)
-    column.addLayout(line(label("5툴 비교", strong=True), label("KBO 1군 타자 중 백분위", SMALL, color=FAINT), None))
+    column.addLayout(line(label("5툴 비교", strong=True), label(f"{view.pool} 중 백분위" if view.pool else "", SMALL, color=FAINT), None))
     column.addSpacing(8)
     for name, color, note in ((view.a, BLUE, "기준"), (view.b, ORANGE, "비교")):
         column.addLayout(line(label("●", SMALL, color=color), label(name, SMALL, strong=True, color=color),
@@ -371,7 +371,7 @@ def comparison_detail(view: Comparison, back: Callable[[], None], column: QVBoxL
         column.addSpacing(4)
     column.addSpacing(8)
     column.addWidget(label("점선은 리그 중간(50)입니다. 성적이 아니라 우리 스카우트의 평가라서 실제 능력과 다를 수 있습니다. "
-                           "수비와 송구는 이 포지션에 필요한 능력입니다.", SMALL, color=FAINT, wrap=True))
+                           + view.note, SMALL, color=FAINT, wrap=True))
 
 
 def lineup_header() -> QHBoxLayout:

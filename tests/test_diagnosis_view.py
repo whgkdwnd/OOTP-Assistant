@@ -259,3 +259,11 @@ def test_tool_comparison_view():
     assert [(x.name, x.diff) for x in c.tools][1] == ("파워", "+50")
     none = build_comparison(replace(snap, players=(replace(main, tools=None),)), "2B", main.id, rival.id)
     assert none.tools == () and "스카우트 보고서" in none.empty
+
+
+def test_pitcher_comparison_view():
+    from test_tools import arm
+    a, b = arm(100, True), arm(50, True, club=3)
+    c = build_comparison(replace(SNAP, players=(a,), rivals=(b,)), "SP", a.id, b.id)
+    assert [x.name for x in c.tools] == ["구위", "무브먼트", "제구", "스태미나", "구속"]
+    assert c.pool == "KBO 1군 투수" and "수비" not in c.note

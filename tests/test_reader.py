@@ -184,6 +184,23 @@ def test_reads_hands_splits_and_starts(game):
     assert dict(p.starts) == {4: 7, 7: 10}
 
 
+def test_reads_scouted_pitching(game):
+    from ootp_assistant.game import layout as L
+    from ootp_assistant.game.reader import database
+    game.add_player(6, 1, 1, "양", "현종", active=1)
+    mem, base = game.build()
+    team = next(t for t in mem.vector(database(mem, base) + L.DB_TEAMS, 100) if mem.number(t + L.TEAM_ID, "I") == 1)
+    head, root, report = game._alloc(0x40), game._alloc(0x40), game._alloc(0xD0)
+    game._put(head, "QQQBBxxxxxxIxxxxQ", root, root, root, 1, 1, 0, 0)
+    game._put(root, "QQQBBxxxxxxIxxxxQ", head, head, head, 1, 0, 6, report)
+    game._put(team + L.TEAM_SCOUT_REPORTS, "Q", head)
+    game._put(report + L.REPORT_PLAYER, "I", 6)
+    game._put(report + L.REPORT_PITCHING, "4H", 240, 372, 322, 366)
+    game._put(report + L.REPORT_STAMINA, "2B", 124, 8)
+    t = next(p for p in read_snapshot(mem, base).players if p.id == 6).tools
+    assert (t.stuff, t.control, t.movement, t.stamina, t.velocity) == (240, 372, 344, 124, 8)
+
+
 def test_reads_scouted_tools(game):
     from ootp_assistant.game import layout as L
     from ootp_assistant.game.reader import database

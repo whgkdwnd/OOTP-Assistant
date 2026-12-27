@@ -1,8 +1,8 @@
 from dataclasses import replace
 
-from builders import down, snapshot, up
-from ootp_assistant.models import Tools
-from ootp_assistant.tools import AXES, compare
+from builders import down, pitching, player, snapshot, up
+from ootp_assistant.models import PitchTools, Tools
+from ootp_assistant.tools import AXES, PITCH_AXES, compare, pool_name
 
 
 def tools(v=100, **kw):
@@ -38,3 +38,33 @@ def test_missing_report_or_pitcher_gives_nothing():
     a, b = replace(up("2B"), tools=tools()), up("2B")
     assert compare(snap(a, b), "2B", a, b) is None
     assert compare(snap(a), "SP", a, a) is None
+
+
+def arm(v, starter, club=1, **kw):
+    line = pitching(40, 4., g=8, gs=8 if starter else 0)
+    values = dict(stuff=v, movement=v, control=v, stamina=v, velocity=v) | kw
+    return replace(player("P", line), club_id=club, tools=PitchTools(**values))
+
+
+def test_pitchers_are_compared_within_their_role():
+    starters = tuple(arm(i * 10, True, 3) for i in range(1, 21))
+    relievers = tuple(arm(i, False, 3) for i in range(1, 21))
+    a, b = arm(105, True), arm(55, True, control=500)
+    s = replace(snapshot(up("2B")), rivals=starters + relievers)
+    got = compare(s, "SP", a, b)
+    assert [x.name for x in got] == list(PITCH_AXES)
+    assert [(x.a, x.b) for x in got] == [(50, 25), (50, 25), (50, 100), (50, 25), (50, 25)]
+    assert [x.a for x in compare(s, "RP", a, b)] == [100] * 5
+    assert (pool_name(s, "SP"), pool_name(s, "RP"), pool_name(s, "2B")) == ("KBO 1군 선발", "KBO 1군 불펜", "KBO 1군 타자")
+
+
+def test_few_pitchers_in_role_are_compared_with_all_pitchers():
+    s = replace(snapshot(up("2B")), rivals=tuple(arm(i * 10, False, 3) for i in range(1, 21)))
+    assert [x.a for x in compare(s, "SP", arm(105, True), arm(1, True))] == [50] * 5
+    assert pool_name(s, "SP") == "KBO 1군 투수"
+
+
+def test_batter_and_pitcher_cannot_be_compared():
+    a = replace(up("2B"), tools=tools())
+    assert compare(snap(a), "2B", a, arm(1, True)) is None
+    assert compare(snap(a), "SP", a, arm(1, True)) is None

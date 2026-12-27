@@ -3,7 +3,7 @@ import datetime
 import re
 import struct
 
-from ..models import BattingLine, LeagueTotals, Line, PitchingLine, Player, Snapshot, Tools
+from ..models import BattingLine, LeagueTotals, Line, PitchingLine, PitchTools, Player, Snapshot, Tools
 from . import layout as L
 from .memory import HIGH, LOW, Memory
 
@@ -149,9 +149,13 @@ def scout_report(mem: Memory, head: int, player: int) -> bytes | None:
     return None
 
 
-def _tools(report: bytes | None) -> Tools | None:
+def _tools(report: bytes | None, hitter: bool) -> Tools | PitchTools | None:
     if not report:
         return None
+    if not hitter:
+        stuff, control, home_runs, babip = struct.unpack_from("<4H", report, L.REPORT_PITCHING)
+        stamina, velocity = report[L.REPORT_STAMINA:L.REPORT_STAMINA + 2]
+        return PitchTools(stuff, (home_runs + babip) / 2, control, stamina, velocity) if stuff else None
     contact, power = struct.unpack_from("<2H", report, L.REPORT_BATTING)
     f = report[L.REPORT_FIELDING:L.REPORT_FIELDING + 10]
     if not contact:
@@ -275,7 +279,7 @@ def read_snapshot(mem: Memory, base: int) -> Snapshot:
                 injured=bool(raw[L.PLAYER_INJURED_LIST]), first=first, farm=farm,
                 club_id=club, bats=HANDS.get(raw[L.PLAYER_BATS], ""), vs_left=split(L.VS_LEFT),
                 vs_right=split(L.VS_RIGHT), starts=_starts(mem, raw, date.year, first_league) if hitter else (),
-                tools=_tools(scout_report(mem, reports, id)) if hitter else None))
+                tools=_tools(scout_report(mem, reports, id), hitter)))
 
     if read_date(mem, base) != date:
         raise GameError("busy", "게임이 날짜를 진행하는 중입니다.")

@@ -13,7 +13,7 @@ from builders import batting, down, pitching, player, snapshot, up  # noqa: E402
 from ootp_assistant.config import Rules  # noqa: E402
 from ootp_assistant.diagnose import Diagnosis, Ranked, Standing, Target, Weakness  # noqa: E402
 from ootp_assistant.lineup import solve  # noqa: E402
-from ootp_assistant.models import BattingLine, LeagueTotals, PitchingLine, Tools  # noqa: E402
+from ootp_assistant.models import BattingLine, LeagueTotals, PitchingLine, PitchTools, Tools  # noqa: E402
 from ootp_assistant.recommend import recommend  # noqa: E402
 from ootp_assistant.store import Recent  # noqa: E402
 from ootp_assistant.ui.style import font  # noqa: E402
@@ -75,6 +75,17 @@ def diagnosis():
                      tuple(Ranked(n, s(.75, r), s(.75, q)) for n, r, q in middle))
 
 
+def bullpen():
+    def arm(name, club, v):
+        return replace(pitcher(name, 30, 4. + club / 10, 20, 0), club_id=club, tools=PitchTools(*v))
+
+    ours, rival = arm("정해영", 1, (407, 336, 387, 46, 10)), arm("비교 투수", 3, (330, 350, 300, 60, 13))
+    pool = tuple(arm(f"투수{i}", 3, [200 + (i * n) % 211 for n in (37, 53, 29)] + [30 + i * 2 % 35, i % 15]) for i in range(1, 31))
+    s = Standing(pitching(40, 4.), 5, 10)
+    made = result([ours], diagnosis=Diagnosis((), (), 14, True, (Ranked("RP", s, s),)))
+    return replace(made, snap=replace(made.snap, rivals=(rival, *pool)))
+
+
 def lineup_team():
     def bat(pa, bb, s, d, t, hr):
         return BattingLine(pa=pa, ab=pa - bb, h=s + d + t + hr, d=d, t=t, hr=hr, bb=bb)
@@ -107,7 +118,7 @@ def main(folder: Path) -> None:
         print(app.platformName(), info.family(), info.styleName(), info.weight(), widths, app.devicePixelRatio())
         assert info.family().startswith("Pretendard") and widths[0] == widths[1], "글꼴이 적용되지 않음"
     for name, shown, tab in (("entry", mid_season(), None), ("diagnosis", mid_season(), DIAGNOSIS),
-                             ("base", mid_season(), DIAGNOSIS), ("added", mid_season(), DIAGNOSIS), ("tools", mid_season(), DIAGNOSIS), ("lineup", lineup_team(), ORDER),
+                             ("base", mid_season(), DIAGNOSIS), ("added", mid_season(), DIAGNOSIS), ("tools", mid_season(), DIAGNOSIS), ("tools_pitcher", bullpen(), DIAGNOSIS), ("lineup", lineup_team(), ORDER),
                              ("lineup_left", lineup_team(), ORDER), ("early", early_season(), None), ("name", early_season(needs_name=True), None)):
         window = OverlayWindow()
         window.lineup_wanted.connect(lambda q: window.show_lineup(q, solve(q.snap, q.rules, q.picks, q.against)))
@@ -118,6 +129,9 @@ def main(folder: Path) -> None:
             window._choose_base("2B", next(p.id for p in shown.snap.players if p.name.startswith("로드리게스")))
         if name == "tools":
             window._comparing = "2B", next(p.id for p in shown.snap.rivals if p.name == "김철수")
+            window._render()
+        if name == "tools_pitcher":
+            window._comparing = "RP", shown.snap.rivals[0].id
             window._render()
         if name == "lineup_left":
             window.choose_against("좌완")

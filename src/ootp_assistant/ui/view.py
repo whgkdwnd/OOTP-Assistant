@@ -7,7 +7,7 @@ from ..lineup import Lineup, platoon_factor, rates, woba
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, enough, role, season_line, trend
 from ..store import Recent
-from ..tools import compare
+from ..tools import compare, pool_name
 
 GROUPS = {
     "전체": None, "선발": {"SP"}, "불펜": {"RP"}, "포수": {"C"},
@@ -139,6 +139,8 @@ class Comparison:
     b: str
     tools: tuple[ToolRow, ...]
     empty: str = ""
+    pool: str = ""  # 백분위를 매긴 선수들
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -430,6 +432,8 @@ def build_comparison(snap: Snapshot, code: str, base: int, other: int) -> Compar
     a, b = everyone[base], everyone[other]
     scores = compare(snap, code, a, b)
     if scores is None:
-        reason = "투수의 능력치 비교는 아직 지원하지 않습니다" if code in ("SP", "RP") else "스카우트 보고서가 없어 비교할 수 없습니다"
-        return Comparison(a.name, b.name, (), reason)
-    return Comparison(a.name, b.name, tuple(ToolRow(s.name, s.a, s.b, f"{s.b - s.a:+d}" if s.b != s.a else "0") for s in scores))
+        return Comparison(a.name, b.name, (), "스카우트 보고서가 없어 비교할 수 없습니다")
+    note = ("무브먼트는 홈런과 인플레이 안타를 억제하는 능력의 평균입니다." if code in ("SP", "RP") else
+            "수비와 송구는 이 포지션에 필요한 능력입니다.")
+    return Comparison(a.name, b.name, tuple(ToolRow(s.name, s.a, s.b, f"{s.b - s.a:+d}" if s.b != s.a else "0")
+                                             for s in scores), pool=pool_name(snap, code), note=note)

@@ -71,6 +71,16 @@ class Tools:
 
 
 @dataclass(frozen=True)
+class PitchTools:
+    """우리 스카우트가 평가한 투수의 현재 능력."""
+    stuff: float
+    movement: float  # 피홈런 억제와 BABIP 억제의 평균
+    control: float
+    stamina: float
+    velocity: float
+
+
+@dataclass(frozen=True)
 class Player:
     id: int
     name: str
@@ -86,7 +96,7 @@ class Player:
     vs_left: BattingLine | None = None  # 올해 KBO 좌투수 상대
     vs_right: BattingLine | None = None
     starts: tuple[tuple[int, int], ...] = ()  # 올해 KBO (포지션, 선발 경기)
-    tools: Tools | None = None
+    tools: Tools | PitchTools | None = None
 
 
 @dataclass(frozen=True)
