@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from ..config import Rules
+from ..diagnose import SLUMP, Diagnosis, Standing, Target
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, role, season_line, trend
 from ..store import Recent
@@ -11,6 +12,8 @@ GROUPS = {
     "내야": {"1B", "2B", "3B", "SS"}, "외야": {"LF", "CF", "RF"},
 }
 ROLE_NAMES = {"SP": "선발", "RP": "불펜"}
+POSITION_NAMES = {"C": "포수", "1B": "1루", "2B": "2루", "3B": "3루", "SS": "유격", "LF": "좌익", "CF": "중견",
+                  "RF": "우익", "DH": "지명"} | ROLE_NAMES
 MAX_WATCH = 5
 
 
@@ -28,6 +31,23 @@ class View:
     swaps: tuple[SwapCard, ...]
     cautions: tuple[str, ...]
     watch: tuple[str, ...]
+    empty: str
+
+
+@dataclass(frozen=True)
+class WeaknessCard:
+    role: str
+    kind: str
+    summary: str
+    groups: tuple[tuple[str, tuple[str, ...]], ...]  # (묶음 이름, 선수 줄)
+
+
+@dataclass(frozen=True)
+class DiagnosisView:
+    title: str
+    period: str
+    weaknesses: tuple[WeaknessCard, ...]
+    strengths: tuple[str, ...]
     empty: str
 
 
@@ -88,3 +108,36 @@ def build_view(snap: Snapshot, report: Report, recents: dict[int, Recent], demot
         cautions=tuple(f"{_position(p)} {text(p)}" for p in report.cautions if shown(p)),
         watch=tuple(f"{_position(p)} {text(p)}" for p in report.watch if shown(p))[:MAX_WATCH],
         empty="" if swaps else "지금 바꿀 만한 선수가 없습니다")
+
+
+def _ranks(recent: Standing | None, season: Standing | None) -> str:
+    return " · ".join(f"{name} {_rate(s.line)} {s.rank}위" for name, s in (("최근", recent), ("시즌", season)) if s)
+
+
+def build_diagnosis(snap: Snapshot, diagnosis: Diagnosis) -> DiagnosisView:
+    clubs = dict(snap.clubs)
+
+    def text(t: Target) -> str:
+        p, own = t.player, t.player.club_id == snap.team_id
+        parts = [p.name if own else f"{p.name} ({clubs.get(p.club_id, '?')})", _season(season_line(p))]
+        if not own and p.on_first_team and t.peers >= 2:
+            parts.append(f"같은 자리에 좋은 선수 {t.peers}명")
+        elif not own and t.blocked:
+            parts.append("1군에 더 나은 선수 있음")
+        return "  ".join(parts)
+
+    cards = []
+    for w in diagnosis.weaknesses:
+        groups = [("우리 2군", w.own_farm)]
+        if w.kind != SLUMP:
+            groups += [("상대 1군", w.rival_first), ("상대 2군", w.rival_farm)]
+        cards.append(WeaknessCard(
+            POSITION_NAMES[w.role], w.kind, _ranks(w.recent, w.season),
+            tuple((name, tuple(text(t) for t in found) or ("기준을 넘는 선수가 없습니다",)) for name, found in groups)))
+    empty = "" if cards else "뚜렷한 약점이 없습니다" if diagnosis.ranked else "순위를 매길 기록이 아직 부족합니다"
+    return DiagnosisView(
+        title=f"{snap.team_name} 팀 진단 · {snap.date}",
+        period=f"최근 {diagnosis.days}일" if diagnosis.days else "최근 수집 중 · 시즌 순위로 표시",
+        weaknesses=tuple(cards),
+        strengths=tuple(f"{POSITION_NAMES[s.role]}  {_ranks(s.recent, s.season)}" for s in diagnosis.strengths),
+        empty=empty)

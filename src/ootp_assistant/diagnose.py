@@ -49,6 +49,7 @@ class Diagnosis:
     weaknesses: tuple[Weakness, ...] = ()
     strengths: tuple[Strength, ...] = ()
     days: int = 0  # 최근 기록의 실제 기간. 0이면 아직 수집 중
+    ranked: bool = False  # 순위를 매긴 역할이 하나라도 있다
 
 
 def kind(now: int | None, season: int | None, now_clubs: int, season_clubs: int, rules: Rules) -> str | None:
@@ -129,4 +130,4 @@ def diagnose(snap: Snapshot, recent: LeagueRecent | None, rules: Rules) -> Diagn
     order = (REAL, SEASON, SLUMP)
     weaknesses.sort(key=lambda w: (order.index(w.kind), -(w.recent or w.season).rank))
     strengths.sort(key=lambda s: s.recent.rank)
-    return Diagnosis(tuple(weaknesses), tuple(strengths), recent.days if recent else 0)
+    return Diagnosis(tuple(weaknesses), tuple(strengths), recent.days if recent else 0, bool(season or now))

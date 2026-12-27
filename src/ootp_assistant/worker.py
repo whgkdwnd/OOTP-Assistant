@@ -7,11 +7,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .config import Rules
+from .diagnose import Diagnosis, diagnose
 from .game.memory import Memory
 from .game.reader import UNKNOWN_SAVE, GameError, database, read_date, read_snapshot
 from .models import Snapshot
 from .recommend import Report, recommend
-from .store import Recent, Store
+from .store import LeagueRecent, Recent, Store
 
 NAMED = "이름:"  # 사용자가 이름을 정한 세이브의 save_key 앞부분
 log = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ class Result:
     demoted: dict[int, int]
     needs_name: bool  # 세이브를 구분할 수 없어 이름을 물어야 한다
     name_note: str = ""  # 이름을 한 번 더 확인해야 하는 이유
+    diagnosis: Diagnosis = Diagnosis()
 
 
 class Poller:
@@ -95,11 +97,12 @@ class Poller:
             return None
         snap = self._identify(read_snapshot(mem, base))
         known = snap.save_key != UNKNOWN_SAVE
-        recents, demoted = self._history(snap) if known else ({}, {})
+        recents, demoted, league = self._history(snap) if known else ({}, {}, None)
         # 개수 제한은 화면에서 포지션을 고른 뒤에 적용한다
         report = recommend(snap, recents, replace(self._rules, max_swaps=len(snap.players)))
         self._shown = snap.date
-        return Result(snap, report, recents, demoted, needs_name=not known, name_note="" if known else self._note)
+        return Result(snap, report, recents, demoted, needs_name=not known, name_note="" if known else self._note,
+                      diagnosis=diagnose(snap, league, self._rules))
 
     def _identify(self, snap: Snapshot) -> Snapshot:
         if snap.save_key != UNKNOWN_SAVE or not self._name:
@@ -126,10 +129,11 @@ class Poller:
             log.exception("기록 읽기 실패")
             return None
 
-    def _history(self, snap: Snapshot) -> tuple[dict[int, Recent], dict[int, int]]:
+    def _history(self, snap: Snapshot) -> tuple[dict[int, Recent], dict[int, int], LeagueRecent | None]:
         try:
-            self._store.record(snap)
-            return self._store.recent(snap, self._rules.recent_days), self._store.demoted_days(snap)
+            days = self._rules.recent_days
+            self._store.record(snap, self._rules.keep_days)
+            return self._store.recent(snap, days), self._store.demoted_days(snap), self._store.league_recent(snap, days)
         except sqlite3.Error:
             log.exception("기록 저장 실패")
-            return {}, {}
+            return {}, {}, None

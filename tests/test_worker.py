@@ -163,3 +163,45 @@ def test_hotkey_target_is_known_even_without_access(tmp_path):
     p = Poller(denied, Store(tmp_path / "h.db"), Rules())
     assert p.poll().kind == "no_access"
     assert p.pid == 88
+
+
+def fill_league(game):
+    """10개 구단의 2루수. 우리 팀이 시즌 최하위다."""
+    for club in range(1, 11):
+        if club > 1:
+            game.add_team(club + 10, f"팀{club}", 221)
+        team = 1 if club == 1 else club + 10
+        game.add_player(1000 + club, team, 4, "김", f"이{club}", active=club > 1,
+                        stats=[bat(2026, team, 221, pa=100, ab=100, h=20 + club)])
+
+
+def test_unnamed_save_still_gets_season_diagnosis(poller, game):
+    fill_league(game)
+    game.save_path = ""
+    r = poller.poll()
+    assert r.needs_name is True
+    assert [(w.role, w.kind) for w in r.diagnosis.weaknesses] == [("2B", "시즌 약점")]
+    assert r.diagnosis.days == 0
+
+
+def test_diagnosis_uses_recent_league_records(poller, game):
+    fill_league(game)
+    poller.poll()
+    game.date = (2026, 4, 24)
+    for p in game.players[-10:]:
+        kind, year, team, league, split, v = p["stats"][0]
+        gain = 2 if p["id"] == 1001 else 10
+        p["stats"] = [(kind, year, team, league, split, dict(pa=130, ab=130, h=v["h"] + gain))]
+    poller.restart()
+    d = poller.poll().diagnosis
+    assert d.days == 7
+    assert [(w.role, w.kind, w.recent.line.h) for w in d.weaknesses] == [("2B", "진짜 약점", 2)]
+
+
+def test_keep_days_setting_is_used(game, tmp_path):
+    p = Poller(lambda: (*game.build(), 77), Store(tmp_path / "h.db"), Rules(keep_days=5), wait=lambda s: None)
+    p.poll()
+    game.date = (2026, 4, 25)
+    p._link = None
+    p.poll()
+    assert saved_days(p) == ["2026-04-25"]

@@ -187,3 +187,8 @@ def test_empty_league_returns_empty_diagnosis():
     none = LeagueTotals(BattingLine(), PitchingLine())
     d = diagnose(snap(player("2B", None, name="신인"), first=none), LeagueRecent({}, 3), RULES)
     assert (d.weaknesses, d.strengths) == ((), ())
+
+
+def test_tells_whether_anything_was_ranked():
+    assert diagnose(snap(*regulars(mine=200)), None, RULES).ranked is True
+    assert diagnose(snap(*regulars()[:3]), None, RULES).ranked is False

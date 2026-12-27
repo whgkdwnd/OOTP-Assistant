@@ -88,3 +88,47 @@ def test_shows_name_warning(qapp):
     w = OverlayWindow()
     w.show_result(replace(make_result(needs_name=True), name_note="마지막 기록은 2026-04-20입니다."))
     assert "2026-04-20" in w.name_label.text()
+
+
+def diagnosed():
+    from dataclasses import replace
+    from test_diagnosis_view import DIAGNOSIS
+    return replace(make_result(), diagnosis=DIAGNOSIS)
+
+
+def body_text(w):
+    from PySide6.QtWidgets import QLabel
+    return "\n".join(label.text() for label in w._scroll.widget().findChildren(QLabel))
+
+
+def test_tab_switch_hides_position_filters(qapp):
+    w = OverlayWindow()
+    w.show_result(diagnosed())
+    assert not w.filter_bar.isHidden() and "추천 교체" in body_text(w)
+    w.choose_tab("팀 진단")
+    assert w.filter_bar.isHidden() and "팀 진단" in w.title.text()
+    text = body_text(w)
+    assert "진짜 약점" in text and "추천 교체" not in text
+    assert "살펴볼 선수 · 성적만 본 결과입니다. 연봉과 상대 팀 의사는 반영하지 않았습니다." in text
+    w.choose_tab("엔트리 점검")
+    assert not w.filter_bar.isHidden() and "추천 교체" in body_text(w)
+
+
+def test_tab_is_kept_after_reopen_and_new_result(qapp):
+    w = OverlayWindow()
+    w.show_result(diagnosed())
+    w.choose_tab("팀 진단")
+    w.toggle(); w.toggle(); w.toggle()
+    w.show_result(diagnosed())
+    assert "진짜 약점" in body_text(w)
+
+
+def test_error_clears_both_tabs(qapp):
+    from ootp_assistant.game.reader import GameError
+    w = OverlayWindow()
+    w.show_result(diagnosed())
+    w.choose_tab("팀 진단")
+    w.show_error(GameError("roster", "비시즌입니다."))
+    for tab in ("팀 진단", "엔트리 점검", "팀 진단"):
+        w.choose_tab(tab)
+        assert body_text(w) == "" and not w.message.isHidden()
