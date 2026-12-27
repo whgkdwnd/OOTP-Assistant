@@ -1,0 +1,50 @@
+name: windows
+on:
+  push:
+    branches: ["feat/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: {enable-cache: true}
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - name: 실제 Windows 글꼴로 화면 그리기
+        run: uv run python tests/render_preview.py preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: preview
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: {enable-cache: true}
+      - run: uv sync --locked
+      - run: uv run pyinstaller --noconfirm --onedir --windowed --name OOTP-Assistant --paths src --add-data "src/ootp_assistant/ui/fonts;ootp_assistant/ui/fonts" src/ootp_assistant/__main__.py
+      - name: 글꼴이 들어 있는지 확인
+        shell: pwsh
+        run: |
+          $fonts = Get-ChildItem dist/OOTP-Assistant -Recurse -Filter "Pretendard-*.otf"
+          if ($fonts.Count -ne 2) { throw "글꼴 파일이 빠짐" }
+      - name: 실행 파일이 켜진 채 유지되는지 확인
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/OOTP-Assistant/OOTP-Assistant.exe -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { throw "앱이 바로 종료됨 (코드 $($p.ExitCode))" }
+          Get-Process -Id $p.Id | Format-List MainWindowTitle, Responding
+          if ((Get-Process -Id $p.Id).MainWindowTitle -match "Unhandled|Error") { throw "오류 창이 떠 있음" }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OOTP-Assistant
+          path: dist/OOTP-Assistant

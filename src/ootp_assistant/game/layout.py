@@ -1,0 +1,64 @@
+"""OOTP 27 메모리 배치. 게임 패치로 깨지면 이 파일만 고친다.
+
+실제 KBO 세이브(2026-12)에서 확인한 값이다. 단, DB_SAVE_PATH와 LEAGUE_STATS_PATH는
+그 세이브에서 비어 있었다.
+"""
+
+DB_PLAYERS = 0x30
+DB_TEAMS = 0x90
+DB_MANAGERS = 0xF0
+DB_WORLD = 0x2D8
+DB_SAVE_PATH = 0x1A58
+DB_BYTES = 0x2200
+
+WORLD_DATE = 0x1B8  # uint16 연, uint8 일, uint8 월
+WORLD_LEAGUES = 0x1F0
+WORLD_BYTES = 0x600
+
+LEAGUE_NAME = 0x40
+LEAGUE_ABBR = 0x58
+LEAGUE_STATS_PATH = 0x4530
+LEAGUE_ID = 0x4CC8
+
+TEAM_CITY = 0x10
+TEAM_NICKNAME = 0x40
+TEAM_LEAGUE = 0x120
+TEAM_PARENT = 0x130
+TEAM_DELETED = 0xC58
+TEAM_ID = 0x4450
+
+MANAGER_TEAM = 0x58
+MANAGER_TEAM_ALT = 0x60
+
+PLAYER_FIRST_NAME = 0x08
+PLAYER_LAST_NAME = 0x10
+PLAYER_RETIRED = 0x40
+PLAYER_TEAM = 0x58
+PLAYER_AGE = 0x7C
+PLAYER_ID = 0xB4
+PLAYER_ACTIVE = 0x839
+PLAYER_INJURED_LIST = 0x83B
+PLAYER_POSITION = 0xC78
+PLAYER_BATTING = 0x1310
+PLAYER_PITCHING = 0x1410
+PLAYER_BYTES = 0x1420
+
+NAME_LOCAL = 0x30
+NAME_ENGLISH = 0x18
+
+STAT_YEAR = 0x20
+STAT_TEAM = 0x24
+STAT_LEAGUE = 0x2C
+STAT_SPLIT = 0x31
+STAT_BYTES = 0x60
+REGULAR_SEASON = 1
+
+BATTING = {
+    "ab": (0x34, "H"), "h": (0x36, "H"), "k": (0x38, "H"), "pa": (0x3A, "H"), "bb": (0x42, "H"),
+    "d": (0x4A, "B"), "t": (0x4B, "B"), "hr": (0x4C, "B"), "sf": (0x51, "B"), "hp": (0x52, "B"),
+}
+# 이닝은 정수 부분(ip)과 남은 아웃(third)으로 나뉘어 있다.
+PITCHING = {
+    "ip": (0x34, "H"), "ha": (0x3A, "H"), "k": (0x3C, "H"), "bb": (0x42, "H"), "er": (0x46, "H"),
+    "third": (0x4E, "B"), "g": (0x4F, "B"), "gs": (0x50, "B"),
+}
