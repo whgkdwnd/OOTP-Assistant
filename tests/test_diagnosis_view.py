@@ -267,3 +267,17 @@ def test_pitcher_comparison_view():
     c = build_comparison(replace(SNAP, players=(a,), rivals=(b,)), "SP", a.id, b.id)
     assert [x.name for x in c.tools] == ["구위", "무브먼트", "제구", "스태미나", "구속"]
     assert c.pool == "KBO 1군 투수" and "수비" not in c.note
+
+
+def test_comparison_note_tells_fielding_pool():
+    from test_tools import fielders, tools
+    main, sub, snap = squad()
+    main, rival = replace(main, tools=tools()), replace(snap.rivals[0], tools=tools())
+    few = replace(snap, players=(main,), rivals=(rival,))
+    many = replace(few, rivals=(rival, *fielders("2B", range(10, 100, 10))))
+    group = replace(few, rivals=(rival, *fielders("SS", range(10, 100, 10))))
+    note = lambda s, code="2B": build_comparison(s, code, main.id, rival.id).note
+    assert note(many) == "수비와 송구는 KBO 1군 2루수 중 백분위입니다."
+    assert note(group) == "수비와 송구는 KBO 1군 내야수 중 백분위입니다. 2루수가 10명보다 적어 묶어서 봤습니다."
+    assert note(few) == "수비와 송구는 KBO 1군 타자 중 백분위입니다. 2루수가 10명보다 적어 묶어서 봤습니다."
+    assert note(many, "DH") == "수비와 송구는 각자의 주 포지션 선수들과 비교한 백분위입니다."

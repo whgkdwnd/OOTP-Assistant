@@ -7,7 +7,7 @@ from ..lineup import Lineup, platoon_factor, rates, woba
 from ..models import Line, PitchingLine, Player, Snapshot
 from ..recommend import Report, Swap, enough, role, season_line, trend
 from ..store import Recent
-from ..tools import compare, pool_name
+from ..tools import MIN_GROUP, compare, fielding_pool, pool_name
 
 GROUPS = {
     "전체": None, "선발": {"SP"}, "불펜": {"RP"}, "포수": {"C"},
@@ -179,7 +179,11 @@ def _position(p: Player) -> str:
 
 
 def _full_position(p: Player) -> str:
-    name = _position(p)
+    return _full_name(_position(p))
+
+
+def _full_name(name: str) -> str:
+    """유격 → 유격수"""
     return name + {"지명": "타자"}.get(name, "" if name in ("선발", "불펜", "포수", "?") else "수")
 
 
@@ -424,6 +428,16 @@ def build_lineup(snap: Snapshot, lineup: Lineup | None, rules: Rules) -> LineupV
                             for p in lineup.bench))
 
 
+def _fielding_note(snap: Snapshot, code: str) -> str:
+    if code == "DH":
+        return "수비와 송구는 각자의 주 포지션 선수들과 비교한 백분위입니다."
+    position, pool = _full_name(POSITION_NAMES[code]), fielding_pool(snap, code)
+    if pool == code:
+        return f"수비와 송구는 KBO 1군 {position} 중 백분위입니다."
+    wider = {"infield": "내야수", "outfield": "외야수", "catcher": "포수"}.get(pool, "타자")
+    return f"수비와 송구는 KBO 1군 {wider} 중 백분위입니다. {position}가 {MIN_GROUP}명보다 적어 묶어서 봤습니다."
+
+
 def build_comparison(snap: Snapshot, code: str, base: int, other: int) -> Comparison | None:
     """기준 선수와 고른 선수의 5툴. 선수가 명단에서 사라졌으면 None."""
     everyone = {p.id: p for p in snap.players + snap.rivals}
@@ -434,6 +448,6 @@ def build_comparison(snap: Snapshot, code: str, base: int, other: int) -> Compar
     if scores is None:
         return Comparison(a.name, b.name, (), "스카우트 보고서가 없어 비교할 수 없습니다")
     note = ("무브먼트는 홈런과 인플레이 안타를 억제하는 능력의 평균입니다." if code in ("SP", "RP") else
-            "수비와 송구는 이 포지션에 필요한 능력입니다.")
+            _fielding_note(snap, code))
     return Comparison(a.name, b.name, tuple(ToolRow(s.name, s.a, s.b, f"{s.b - s.a:+d}" if s.b != s.a else "0")
                                              for s in scores), pool=pool_name(snap, code), note=note)

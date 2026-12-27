@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from builders import down, pitching, player, snapshot, up
 from ootp_assistant.models import PitchTools, Tools
-from ootp_assistant.tools import AXES, PITCH_AXES, compare, pool_name
+from ootp_assistant.tools import AXES, PITCH_AXES, compare, fielding_pool, pool_name
 
 
 def tools(v=100, **kw):
@@ -68,3 +68,31 @@ def test_batter_and_pitcher_cannot_be_compared():
     a = replace(up("2B"), tools=tools())
     assert compare(snap(a), "2B", a, arm(1, True)) is None
     assert compare(snap(a), "SP", a, arm(1, True)) is None
+
+
+def fielders(position, values, **kw):
+    return tuple(replace(down(position), club_id=3, tools=tools(infield=v, infield_arm=v), **kw) for v in values)
+
+
+def test_fielding_is_compared_with_same_position():
+    first_basemen, shortstops = fielders("1B", range(10, 110, 10)), fielders("SS", range(200, 300, 10))
+    a = replace(up("1B"), tools=tools(infield=105, infield_arm=55))
+    s = replace(snapshot(a), rivals=first_basemen + shortstops)
+    assert [x.a for x in compare(s, "1B", a, a)][3:] == [100, 50]
+    assert [x.a for x in compare(s, "SS", a, a)][3:] == [0, 0]
+    assert (fielding_pool(s, "1B"), fielding_pool(s, "SS")) == ("1B", "SS")
+
+
+def test_players_who_started_there_count_as_same_position():
+    regulars = fielders("2B", range(10, 100, 10))  # 9명
+    moved = fielders("SS", [500], starts=((4, 3),))
+    a = replace(up("2B"), tools=tools(infield=95))
+    assert fielding_pool(replace(snapshot(a), rivals=regulars + fielders("SS", [500])), "2B") == "infield"
+    s = replace(snapshot(a), rivals=regulars + moved)
+    assert fielding_pool(s, "2B") == "2B"
+    assert compare(s, "2B", a, a)[3].a == 90
+
+
+def test_too_few_in_group_uses_all_batters():
+    a = replace(up("C"), tools=tools())
+    assert fielding_pool(snap(a), "C") == ""
